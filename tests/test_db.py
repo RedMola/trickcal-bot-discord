@@ -1,0 +1,292 @@
+import pathlib
+import sqlite3
+import tempfile
+import unittest
+
+import economy
+from db import (
+    AttendanceAlreadyClaimed,
+    CharacterLimitReached,
+    CharacterNameTaken,
+    Database,
+    InsufficientFunds,
+    InvalidTransfer,
+    QuestAlreadyClaimed,
+    QuestNotCompleted,
+    ShopLimitReached,
+    UnknownItem,
+)
+
+
+class DatabaseTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.directory = pathlib.Path(tempfile.mkdtemp(prefix="trickcal-test-"))
+        self.db = Database(self.directory / "bot.db")
+        await self.db.connect()
+
+    async def asyncTearDown(self) -> None:
+        await self.db.close()
+
+    async def test_new_profile_defaults(self) -> None:
+        profile = await self.db.get_profile(1)
+        self.assertEqual(profile["user"]["gold"], economy.STARTING_BALANCE["gold"])
+        self.assertEqual(profile["user"]["crayon"], economy.STARTING_BALANCE["crayon"])
+        self.assertEqual(profile["character"]["level"], 1)
+        self.assertEqual(profile["character"]["star"], 1)
+        self.assertEqual(profile["character"]["aside_level"], 1)
+        self.assertEqual(len(profile["characters"]), 1)
+
+    async def test_currency_and_ledger(self) -> None:
+        await self.db.add_currency(1, "gold", 250, detail="test")
+        entries = await self.db.history(1, 5)
+        self.assertEqual(entries[0]["kind"], "grant")
+        self.assertEqual(entries[0]["currency"], "gold")
+        self.assertEqual(entries[0]["amount"], 250)
+        with self.assertRaises(ValueError):
+            await self.db.add_currency(1, "ruby", 1, detail="nope")
+
+    async def test_revoke_never_goes_negative(self) -> None:
+        with self.assertRaises(InsufficientFunds):
+            await self.db.revoke_currency(1, "gold", 10**9, 99, "test")
+
+    async def test_xp_and_level_cap(self) -> None:
+        character, gained = await self.db.add_xp(1, 10**6)
+        self.assertEqual(character["level"], economy.max_level_for_star(1))
+        self.assertGreater(gained, 0)
+
+    async def test_breakthrough_then_more_levels(self) -> None:
+        await self.db.add_currency(1, "gold", 10**6)
+        await self.db.add_currency(1, "crayon", 10**4)
+        await self.db.add_xp(1, 10**6)
+        first, user = await self.db.breakthrough(1)
+        self.assertEqual(first["star"], 2)
+        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"] + 10**6 - economy.breakthrough_cost(1)["gold"])
+        second, _ = await self.db.add_xp(1, 5000)
+        self.assertGreater(second["level"], 1, "돌파 후에는 레벨이 더 오를 수 있어야 한다")
+
+    async def test_breakthrough_blocked_without_funds(self) -> None:
+        await self.db.revoke_currency(1, "crayon", economy.STARTING_BALANCE["crayon"], 99, "drain")
+        with self.assertRaises(InsufficientFunds):
+            await self.db.breakthrough(1)
+
+    async def test_aside_levels_cost_shukaron(self) -> None:
+        await self.db.add_currency(1, "shukaron", 50)
+        character, user = await self.db.level_up_aside(1)
+        self.assertEqual(character["aside_level"], 2)
+        self.assertEqual(user["shukaron"], 50 - economy.aside_cost(1))
+        await self.db.revoke_currency(1, "shukaron", user["shukaron"], 99, "drain")
+        with self.assertRaises(InsufficientFunds):
+            await self.db.level_up_aside(1)
+
+    async def test_transfer_moves_currency(self) -> None:
+        sender, receiver = await self.db.transfer(1, 2, "gold", 300)
+        self.assertEqual(sender["gold"], economy.STARTING_BALANCE["gold"] - 300)
+        self.assertEqual(receiver["gold"], economy.STARTING_BALANCE["gold"] + 300)
+        with self.assertRaises(InvalidTransfer):
+            await self.db.transfer(1, 1, "gold", 1)
+        with self.assertRaises(InsufficientFunds):
+            await self.db.transfer(1, 2, "gold", 10**7)
+
+    async def test_unlimited_transfer_does_not_charge_sender(self) -> None:
+        sender, receiver = await self.db.transfer(3, 4, "macaron", 5000, unlimited=True)
+        self.assertEqual(sender["macaron"], 0)
+        self.assertEqual(receiver["macaron"], 5000)
+
+    async def test_purchase_inventory_and_use(self) -> None:
+        items = await self.db.list_items()
+        potion = next(item for item in items if item["reward_kind"] == "xp")
+        item, user, owned = await self.db.purchase(1, potion["id"])
+        self.assertEqual(owned, 1)
+        self.assertEqual(item["name"], potion["name"])
+        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"] - potion["price_amount"])
+        inventory = await self.db.inventory(1)
+        self.assertEqual(len(inventory), 1)
+        self.assertEqual(inventory[0]["quantity"], 1)
+
+        used, character, user_after = await self.db.use_item(1, potion["id"])
+        expected = economy.apply_xp(1, 0, 1, used["reward_amount"])
+        self.assertEqual(character["level"], expected.level)
+        self.assertEqual(character["xp"], expected.xp)
+        self.assertEqual(await self.db.inventory(1), [])
+        with self.assertRaises(UnknownItem):
+            await self.db.use_item(1, potion["id"])
+
+    async def test_purchase_respects_user_limit(self) -> None:
+        items = await self.db.list_items()
+        limited = next(item for item in items if item["per_user_limit"])
+        await self.db.add_currency(1, "gold", 10**6)
+        await self.db.add_currency(1, "crayon", 10**4)
+        for _ in range(limited["per_user_limit"]):
+            await self.db.purchase(1, limited["id"])
+        with self.assertRaises(ShopLimitReached):
+            await self.db.purchase(1, limited["id"])
+
+    async def test_purchase_needs_funds(self) -> None:
+        items = await self.db.list_items()
+        affordable = next(item for item in items if item["price_currency"] == "gold")
+        await self.db.revoke_currency(
+            1, "gold", economy.STARTING_BALANCE["gold"], 99, "drain"
+        )
+        with self.assertRaises(InsufficientFunds):
+            await self.db.purchase(1, affordable["id"])
+
+    async def test_quest_progress_and_claim(self) -> None:
+        quests = {quest["key"] for quest in await self.db.quests(1)}
+        self.assertIn("chat", quests)
+        with self.assertRaises(QuestNotCompleted):
+            await self.db.claim_quest(1, "chat")
+
+        chat = economy.QUEST_BY_KEY["chat"]
+        for _ in range(chat.goal):
+            await self.db.bump_quest(1, "chat")
+        template, user = await self.db.claim_quest(1, "chat")
+        self.assertEqual(template.key, "chat")
+        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"] + chat.rewards.get("gold", 0))
+        with self.assertRaises(QuestAlreadyClaimed):
+            await self.db.claim_quest(1, "chat")
+
+    async def test_attendance_daily_claim(self) -> None:
+        user, rewards, streak = await self.db.claim_attendance(1)
+        self.assertEqual(streak, 1)
+        self.assertEqual(rewards, economy.attendance_rewards(1))
+        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"] + rewards["gold"])
+        with self.assertRaises(AttendanceAlreadyClaimed):
+            await self.db.claim_attendance(1)
+
+    async def test_characters_cost_limit_and_name(self) -> None:
+        await self.db.add_currency(1, "gold", 10**6)
+        await self.db.add_currency(1, "crayon", 10**4)
+        second, user = await self.db.create_character(1, "두번째")
+        self.assertEqual(second["name"], "두번째")
+        self.assertEqual(
+            user["gold"], economy.STARTING_BALANCE["gold"] + 10**6 - economy.CHARACTER_CREATE_COST["gold"]
+        )
+        with self.assertRaises(CharacterNameTaken):
+            await self.db.create_character(1, "두번째")
+        with self.assertRaises(ValueError):
+            await self.db.create_character(1, "")
+        for index in range(economy.MAX_CHARACTERS - 2):
+            await self.db.create_character(1, f"캐릭터{index}")
+        with self.assertRaises(CharacterLimitReached):
+            await self.db.create_character(1, "넘치는 캐릭터")
+
+    async def test_active_character_switch(self) -> None:
+        await self.db.add_currency(1, "gold", 10**6)
+        await self.db.add_currency(1, "crayon", 10**4)
+        second, _ = await self.db.create_character(1, "두번째")
+        selected = await self.db.set_active_character(1, second["id"])
+        self.assertEqual(selected["name"], "두번째")
+        profile = await self.db.get_profile(1)
+        self.assertEqual(profile["character"]["id"], second["id"])
+        with self.assertRaises(UnknownItem):
+            await self.db.set_active_character(1, 999_999)
+
+    async def test_season_close_rewards_and_resets(self) -> None:
+        await self.db.add_xp(1, 10**6)
+        await self.db.add_xp(2, 400)
+        result = await self.db.close_season(99)
+        self.assertEqual(result["season"]["number"], 1)
+        self.assertEqual(result["new_number"], 2)
+        self.assertEqual(result["results"][0]["user_id"], 1)
+        self.assertEqual(result["results"][0]["level"], economy.max_level_for_star(1))
+        profile = await self.db.get_profile(1)
+        self.assertEqual(profile["character"]["level"], 1)
+        self.assertEqual(profile["character"]["xp"], 0)
+        top_reward = economy.SEASON_REWARDS[1].get("gold", 0)
+        self.assertEqual(
+            profile["user"]["gold"], economy.STARTING_BALANCE["gold"] + top_reward
+        )
+        self.assertEqual((await self.db.current_season())["number"], 2)
+        self.assertEqual(len(await self.db.leaderboard(10)), 2)
+
+    async def test_guild_settings_round_trip(self) -> None:
+        empty = await self.db.get_guild_settings(777)
+        self.assertIsNone(empty["xp_cooldown"])
+        updated = await self.db.update_guild_settings(
+            777, xp_cooldown=30, levelup_announce=0, announce_channel_id=1234
+        )
+        self.assertEqual(updated["xp_cooldown"], 30)
+        self.assertEqual(updated["levelup_announce"], 0)
+        self.assertEqual(updated["announce_channel_id"], 1234)
+        ignored = await self.db.update_guild_settings(777, hacker="nope")
+        self.assertEqual(ignored["xp_cooldown"], 30)
+
+    async def test_admin_item_grant_and_audit(self) -> None:
+        item = (await self.db.list_items())[0]
+        granted, _ = await self.db.grant_item(1, item["id"], 2, 999)
+        self.assertEqual(granted["name"], item["name"])
+        inventory = await self.db.inventory(1)
+        self.assertEqual(inventory[0]["quantity"], 2)
+        log = await self.db.audit_log(5)
+        self.assertEqual(log[0]["action"], "item_grant")
+        self.assertEqual(log[0]["actor_id"], 999)
+        await self.db.record_admin(999, "custom", 1, "detail")
+        self.assertEqual((await self.db.audit_log(1))[0]["action"], "custom")
+
+    async def test_add_and_disable_item(self) -> None:
+        item = await self.db.add_item(
+            999,
+            name="테스트 아이템",
+            description="테스트",
+            price_currency="gold",
+            price_amount=10,
+            reward_kind="currency",
+            reward_currency="macaron",
+            reward_amount=3,
+        )
+        self.assertTrue(item["enabled"])
+        disabled = await self.db.disable_item(item["id"], 999)
+        self.assertEqual(disabled["enabled"], 0)
+        active = await self.db.list_items()
+        self.assertNotIn(item["id"], [row["id"] for row in active])
+        with self.assertRaises(ValueError):
+            await self.db.add_item(
+                999,
+                name="테스트 아이템",
+                description="",
+                price_currency="gold",
+                price_amount=0,
+                reward_kind="currency",
+                reward_currency="macaron",
+                reward_amount=1,
+            )
+
+    async def test_backup_creates_file_and_prunes(self) -> None:
+        directory = self.directory / "backups"
+        first = await self.db.backup(str(directory), 2)
+        self.assertTrue(pathlib.Path(first).exists())
+        second = await self.db.backup(str(directory), 2)
+        self.assertTrue(pathlib.Path(second).exists())
+
+    async def test_legacy_database_migration(self) -> None:
+        legacy_path = self.directory / "legacy.db"
+        connection = sqlite3.connect(legacy_path)
+        connection.executescript(
+            "CREATE TABLE users ("
+            " user_id INTEGER PRIMARY KEY, gold INTEGER NOT NULL DEFAULT 0,"
+            " crayon INTEGER NOT NULL DEFAULT 0, eleif INTEGER NOT NULL DEFAULT 0,"
+            " macaron INTEGER NOT NULL DEFAULT 0, shukaron INTEGER NOT NULL DEFAULT 0,"
+            " level INTEGER NOT NULL DEFAULT 1, xp INTEGER NOT NULL DEFAULT 0,"
+            " star INTEGER NOT NULL DEFAULT 1, aside_level INTEGER NOT NULL DEFAULT 1);"
+        )
+        connection.execute(
+            "INSERT INTO users VALUES (55, 100, 10, 0, 0, 0, 12, 34, 3, 4)"
+        )
+        connection.commit()
+        connection.close()
+
+        legacy_db = Database(legacy_path)
+        await legacy_db.connect()
+        try:
+            profile = await legacy_db.get_profile(55)
+            self.assertEqual(profile["user"]["gold"], 100)
+            self.assertEqual(profile["character"]["level"], 12)
+            self.assertEqual(profile["character"]["xp"], 34)
+            self.assertEqual(profile["character"]["star"], 3)
+            self.assertEqual(profile["character"]["aside_level"], 4)
+        finally:
+            await legacy_db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

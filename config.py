@@ -49,6 +49,8 @@ _load_dotenv(Path(__file__).with_name(".env"))
 class Settings:
     token: str = os.getenv("DISCORD_TOKEN", "").strip()
     database_path: str = os.getenv("DATABASE_PATH", "data/trickcal.db").strip() or "data/trickcal.db"
+    backup_dir: str = os.getenv("BACKUP_DIR", "data/backups").strip() or "data/backups"
+    backup_keep: int = _int_env("BACKUP_KEEP", 7) or 7
     # 특정 서버에만 슬래시 명령을 동기화하고 싶을 때 사용 (즉시 반영됨)
     guild_id: int | None = _int_env("GUILD_ID", None)
     # 채팅 1회당 지급되는 경험치 범위
@@ -57,6 +59,7 @@ class Settings:
     # 같은 사용자에게 경험치를 주는 최소 간격(초)
     xp_cooldown: int = _int_env("XP_COOLDOWN_SECONDS", 60) or 60
     levelup_announce: bool = _bool_env("LEVELUP_ANNOUNCE", True)
+    log_level: str = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
 
 
 settings = Settings()

@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 import i18n
@@ -14,7 +15,14 @@ from db import Database
 
 log = logging.getLogger("trickcal")
 
-EXTENSIONS = ("cogs.economy", "cogs.shop", "cogs.leveling")
+EXTENSIONS = (
+    "cogs.economy",
+    "cogs.shop",
+    "cogs.character",
+    "cogs.social",
+    "cogs.admin",
+    "cogs.leveling",
+)
 
 
 class TrickcalBot(commands.Bot):
@@ -24,12 +32,13 @@ class TrickcalBot(commands.Bot):
         intents.message_content = True
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, help_command=None)
         self.db = db
+        self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:
         await self.db.connect()
         for extension in EXTENSIONS:
             await self.load_extension(extension)
-        # 슬래시 명령의 한국어 이름 번역
+        # 슬래시 명령의 다국어(ko/en) 메타데이터
         await self.tree.set_translator(i18n.KoreanTranslator())
         await self._sync_commands()
 
@@ -38,10 +47,33 @@ class TrickcalBot(commands.Bot):
             guild = discord.Object(id=settings.guild_id)
             self.tree.copy_global_to(guild=guild)
             synced = await self.tree.sync(guild=guild)
-            log.info("길드 %s 에 슬래시 명령 %d개 동기화", settings.guild_id, len(synced))
+            log.info("길드 %s 슬래시 명령 %d개 동기화", settings.guild_id, len(synced))
         else:
             synced = await self.tree.sync()
             log.info("전역 슬래시 명령 %d개 동기화 (반영까지 최대 1시간)", len(synced))
+
+    async def on_app_command_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        if isinstance(error, app_commands.MissingPermissions):
+            message = "이 명령은 관리자만 사용할 수 있어요."
+        elif isinstance(error, app_commands.CommandOnCooldown):
+            message = (
+                f"조금만 기다려 주세요. **{error.retry_after:.0f}초** 뒤에 다시 시도할 수 있어요."
+            )
+        elif isinstance(error, app_commands.CheckFailure):
+            message = "이 명령을 사용할 권한이 없어요."
+        else:
+            log.exception("슬래시 명령 처리 실패", exc_info=error)
+            message = "명령 처리 중 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
+
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+        except discord.HTTPException:
+            pass
 
     async def on_ready(self) -> None:
         log.info("%s(%s) 로그인 완료", self.user, getattr(self.user, "id", "?"))
@@ -53,7 +85,7 @@ class TrickcalBot(commands.Bot):
 
 async def main() -> None:
     logging.basicConfig(
-        level=logging.INFO,
+        level=settings.log_level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     if not settings.token:

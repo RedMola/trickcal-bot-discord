@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+__pycache__
+*.pyc
+*.pyo
+data
+*.db
+*.db-wal
+*.db-shm
+backups
+.env
+.env.*
+!.env.example
+tests
+docs
+*.zip

@@ -1,14 +1,15 @@
-"""트릭컬 봇의 성장·재화 규칙.
+"""트릭컬 봇의 성장·경제 규칙.
 
-디스코드나 DB에 의존하지 않는 순수 함수 모음이라 계산 규칙을 따로 검증하기 쉽다.
+디스코드나 DB에 의존하지 않는 순수 함수/상수 모음이라 계산 규칙을 따로 검증하기 쉽다.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Final
 
-# 재화 키와 표시 이름
+# ---------------------------------------------------------------- 재화
 CURRENCIES: Final[tuple[str, ...]] = ("gold", "crayon", "eleif", "macaron", "shukaron")
 
 CURRENCY_NAMES: Final[dict[str, str]] = {
@@ -19,16 +20,6 @@ CURRENCY_NAMES: Final[dict[str, str]] = {
     "shukaron": "슈카롱",
 }
 
-MAX_STAR: Final[int] = 5
-MAX_ASIDE_LEVEL: Final[int] = 10
-
-# 이 권한을 가진 유저(서버 매니저)는 지출이 무한하다.
-UNLIMITED_PERMISSION: Final[str] = "manage_guild"
-
-# 재화를 찍어내는 무한 송금은 관리자에게만 허용한다.
-UNLIMITED_TRANSFER_PERMISSION: Final[str] = "administrator"
-
-# 첫 지갑 생성 시 지급되는 재화
 STARTING_BALANCE: Final[dict[str, int]] = {
     "gold": 1000,
     "crayon": 100,
@@ -36,6 +27,17 @@ STARTING_BALANCE: Final[dict[str, int]] = {
     "macaron": 0,
     "shukaron": 0,
 }
+
+# ---------------------------------------------------------------- 권한
+# 지출이 무한한 권한 (서버 관리)
+UNLIMITED_PERMISSION: Final[str] = "manage_guild"
+# 재화를 찍어내는 무한 송금 권한 (관리자)
+UNLIMITED_TRANSFER_PERMISSION: Final[str] = "administrator"
+
+# ---------------------------------------------------------------- 성장
+MAX_STAR: Final[int] = 5
+MAX_ASIDE_LEVEL: Final[int] = 10
+MAX_CHARACTERS: Final[int] = 6
 
 # 성급별 레벨 상한. 5성(None)은 무제한.
 MAX_LEVEL_BY_STAR: Final[dict[int, int | None]] = {
@@ -52,6 +54,39 @@ BREAKTHROUGH_COSTS: Final[dict[int, dict[str, int]]] = {
     2: {"gold": 1500, "crayon": 120},
     3: {"gold": 4000, "crayon": 300},
     4: {"gold": 10000, "crayon": 800},
+}
+
+# 캐릭터 추가 생성 비용
+CHARACTER_CREATE_COST: Final[dict[str, int]] = {"gold": 5000, "crayon": 300}
+
+# ---------------------------------------------------------------- 출석
+ATTENDANCE_BASE: Final[dict[str, int]] = {"gold": 200, "crayon": 20}
+ATTENDANCE_STREAK_BONUS: Final[int] = 50
+ATTENDANCE_STREAK_BONUS_CAP: Final[int] = 7
+DAY_TIMEZONE_OFFSET_HOURS: Final[int] = 9  # KST 기준으로 날짜가 바뀐다
+
+# ---------------------------------------------------------------- 퀘스트
+@dataclass(frozen=True, slots=True)
+class Quest:
+    key: str
+    title: str
+    goal: int
+    rewards: dict[str, int]
+
+
+QUEST_TEMPLATES: Final[tuple[Quest, ...]] = (
+    Quest("chat", "대화 10회", 10, {"gold": 300}),
+    Quest("purchase", "상점에서 1회 구매", 1, {"crayon": 30}),
+    Quest("breakthrough", "돌파 1회", 1, {"shukaron": 10}),
+)
+QUEST_BY_KEY: Final[dict[str, Quest]] = {quest.key: quest for quest in QUEST_TEMPLATES}
+
+# ---------------------------------------------------------------- 시즌
+SEASON_LENGTH_DAYS: Final[int] = 30
+SEASON_REWARDS: Final[dict[int, dict[str, int]]] = {
+    1: {"gold": 5000, "macaron": 500},
+    2: {"gold": 3000, "macaron": 300},
+    3: {"gold": 1000, "macaron": 100},
 }
 
 
@@ -94,7 +129,6 @@ def apply_xp(level: int, xp: int, star: int, gained: int) -> Progress:
     """경험치를 더하고, 상한까지 자동으로 레벨업시킨다.
 
     상한에 도달하면 경험치는 다음 레벨 요구량까지만 쌓아 둔다.
-    (돌파하면 쌓인 경험치로 바로 이어서 레벨업할 수 있다.)
     """
     if gained < 0:
         raise ValueError("gained must be non-negative")
@@ -116,6 +150,22 @@ def apply_xp(level: int, xp: int, star: int, gained: int) -> Progress:
         xp = min(xp, xp_to_next_level(level))
 
     return Progress(level=level, xp=xp, levels_gained=level - start_level)
+
+
+def attendance_rewards(streak: int) -> dict[str, int]:
+    """연속 출석 일수에 따른 보상."""
+    bonus = min(max(streak - 1, 0), ATTENDANCE_STREAK_BONUS_CAP) * ATTENDANCE_STREAK_BONUS
+    rewards = dict(ATTENDANCE_BASE)
+    rewards["gold"] += bonus
+    return rewards
+
+
+def day_key(
+    offset_hours: int = DAY_TIMEZONE_OFFSET_HOURS, now: datetime | None = None
+) -> str:
+    """KST 기준 날짜 키 (YYYY-MM-DD)."""
+    moment = now or datetime.now(timezone.utc)
+    return (moment + timedelta(hours=offset_hours)).date().isoformat()
 
 
 def _clamp_star(star: int) -> int:

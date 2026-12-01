@@ -1,0 +1,19 @@
+services:
+  bot:
+    build: .
+    image: trickcal-bot:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_PATH: /app/data/trickcal.db
+      BACKUP_DIR: /app/data/backups
+    volumes:
+      - ./data:/app/data
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib,os; pathlib.Path(os.environ['DATABASE_PATH']).exists() or os._exit(1)"]
+      interval: 5m
+      timeout: 10s
+      retries: 2
+      start_period: 30s

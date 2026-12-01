@@ -1,42 +1,59 @@
 """SQLite 저장소.
 
-sqlite3 는 동기 API 이므로 asyncio.to_thread + 락으로 감싸 이벤트 루프를 막지 않는다.
-재화 차감처럼 검증과 갱신이 함께 있어야 하는 작업은 트랜잭션(BEGIN IMMEDIATE) 안에서 처리한다.
+- sqlite3(동기)를 락 + asyncio.to_thread 로 감싸 이벤트 루프를 막지 않는다.
+- 돈이 움직이는 작업은 BEGIN IMMEDIATE 트랜잭션 안에서 검증·갱신·원장 기록을 함께 처리한다.
+- 스키마는 PRAGMA user_version 기반 마이그레이션으로 관리한다(기존 DB 자동 업그레이드).
 """
 
 from __future__ import annotations
 
 import asyncio
 import sqlite3
+import time
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 import economy
 
-SCHEMA = """
+SCHEMA_VERSION = 2
+
+BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
-    user_id     INTEGER PRIMARY KEY,
-    gold        INTEGER NOT NULL DEFAULT 1000,
-    crayon      INTEGER NOT NULL DEFAULT 100,
-    eleif       INTEGER NOT NULL DEFAULT 0,
-    macaron     INTEGER NOT NULL DEFAULT 0,
-    shukaron    INTEGER NOT NULL DEFAULT 0,
+    user_id             INTEGER PRIMARY KEY,
+    gold                INTEGER NOT NULL DEFAULT 1000,
+    crayon              INTEGER NOT NULL DEFAULT 100,
+    eleif               INTEGER NOT NULL DEFAULT 0,
+    macaron             INTEGER NOT NULL DEFAULT 0,
+    shukaron            INTEGER NOT NULL DEFAULT 0,
+    active_character_id INTEGER,
+    created_at          INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS characters (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL,
+    name        TEXT NOT NULL,
     level       INTEGER NOT NULL DEFAULT 1,
     xp          INTEGER NOT NULL DEFAULT 0,
     star        INTEGER NOT NULL DEFAULT 1,
     aside_level INTEGER NOT NULL DEFAULT 1,
-    created_at  INTEGER NOT NULL DEFAULT (unixepoch())
+    created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE (user_id, name)
 );
 
 CREATE TABLE IF NOT EXISTS shop_items (
-    id              INTEGER PRIMARY KEY,
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
     name            TEXT NOT NULL UNIQUE,
     description     TEXT NOT NULL DEFAULT '',
     price_currency  TEXT NOT NULL,
     price_amount    INTEGER NOT NULL,
     reward_kind     TEXT NOT NULL,             -- 'currency' | 'xp'
-    reward_currency TEXT,                      -- reward_kind 가 'currency' 일 때만 사용
+    reward_currency TEXT,
     reward_amount   INTEGER NOT NULL,
+    stock           INTEGER,                   -- NULL 이면 무제한
+    per_user_limit  INTEGER,                   -- NULL 이면 제한 없음
+    available_until INTEGER,                   -- NULL 이면 기간 제한 없음
     enabled         INTEGER NOT NULL DEFAULT 1
 );
 
@@ -46,17 +63,93 @@ CREATE TABLE IF NOT EXISTS inventory (
     quantity INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, item_id)
 );
+
+CREATE TABLE IF NOT EXISTS purchase_counts (
+    user_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    count   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS transactions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    currency   TEXT NOT NULL,
+    amount     INTEGER NOT NULL,
+    detail     TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions (user_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS admin_actions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id   INTEGER NOT NULL,
+    action     TEXT NOT NULL,
+    target_id  INTEGER,
+    detail     TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE IF NOT EXISTS quest_progress (
+    user_id   INTEGER NOT NULL,
+    day       TEXT NOT NULL,
+    quest_key TEXT NOT NULL,
+    progress  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day, quest_key)
+);
+
+CREATE TABLE IF NOT EXISTS quest_claims (
+    user_id    INTEGER NOT NULL,
+    day        TEXT NOT NULL,
+    quest_key  TEXT NOT NULL,
+    claimed_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (user_id, day, quest_key)
+);
+
+CREATE TABLE IF NOT EXISTS attendance (
+    user_id INTEGER NOT NULL,
+    day     TEXT NOT NULL,
+    streak  INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (user_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS guild_settings (
+    guild_id            INTEGER PRIMARY KEY,
+    announce_channel_id INTEGER,
+    xp_cooldown         INTEGER,
+    levelup_announce    INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS seasons (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    number     INTEGER NOT NULL UNIQUE,
+    started_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    ended_at   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS season_results (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    season_id INTEGER NOT NULL,
+    rank      INTEGER NOT NULL,
+    user_id   INTEGER NOT NULL,
+    name      TEXT NOT NULL,
+    level     INTEGER NOT NULL,
+    star      INTEGER NOT NULL
+);
 """
 
-# (name, description, price_currency, price_amount, reward_kind, reward_currency, reward_amount)
-SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int]] = [
-    ("모카롱 한 봉지", "달콤한 모카롱 50개", "gold", 300, "currency", "macaron", 50),
-    ("크레용 세트", "돌파에 쓰이는 크레용 40개", "gold", 500, "currency", "crayon", 40),
-    ("슈카롱 결정", "어사이드 레벨업 재료 슈카롱 20개", "gold", 800, "currency", "shukaron", 20),
-    ("경험치 물약", "경험치 300을 즉시 획득", "gold", 400, "xp", None, 300),
-    ("엘리프 교환권", "모카롱으로 엘리프 1개 교환", "macaron", 200, "currency", "eleif", 1),
-    ("모카롱 특별 세트", "엘리프로 사는 모카롱 200개", "eleif", 2, "currency", "macaron", 200),
-    ("크레용 대용량", "엘리프로 사는 크레용 300개", "eleif", 3, "currency", "crayon", 300),
+# (name, description, price_currency, price_amount, reward_kind, reward_currency,
+#  reward_amount, stock, per_user_limit, duration_hours)
+SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int | None, int | None]] = [
+    ("모카롱 한 봉지", "사용하면 모카롱 50개", "gold", 300, "currency", "macaron", 50, None, None, None),
+    ("크레용 세트", "사용하면 크레용 40개", "gold", 500, "currency", "crayon", 40, None, None, None),
+    ("슈카롱 결정", "사용하면 슈카롱 20개", "gold", 800, "currency", "shukaron", 20, None, None, None),
+    ("경험치 물약", "사용하면 경험치 300", "gold", 400, "xp", None, 300, None, None, None),
+    ("엘리프 교환권", "사용하면 엘리프 1개", "macaron", 200, "currency", "eleif", 1, None, None, None),
+    ("모카롱 특별 세트", "사용하면 모카롱 200개", "eleif", 2, "currency", "macaron", 200, None, None, None),
+    ("크레용 대용량", "사용하면 크레용 300개", "eleif", 3, "currency", "crayon", 300, None, None, None),
+    ("한정 모카롱 상자", "재고 30개 · 1인 2회 · 7일 한정", "gold", 1000, "currency", "macaron", 400, 30, 2, 168),
 ]
 
 
@@ -78,6 +171,18 @@ class UnknownItem(Exception):
         self.item_id = item_id
 
 
+class OutOfStock(Exception):
+    """재고가 다 떨어졌을 때."""
+
+
+class ShopUnavailable(Exception):
+    """판매 기간이 지난 아이템일 때."""
+
+
+class ShopLimitReached(Exception):
+    """1인 구매 한도를 넘었을 때."""
+
+
 class MaxStarReached(Exception):
     """이미 5성일 때."""
 
@@ -88,6 +193,26 @@ class MaxAsideLevelReached(Exception):
 
 class InvalidTransfer(Exception):
     """송금할 수 없는 요청일 때."""
+
+
+class CharacterLimitReached(Exception):
+    """캐릭터 슬롯이 가득 찼을 때."""
+
+
+class CharacterNameTaken(Exception):
+    """같은 이름의 캐릭터가 이미 있을 때."""
+
+
+class QuestNotCompleted(Exception):
+    """퀘스트 목표를 아직 못 채웠을 때."""
+
+
+class QuestAlreadyClaimed(Exception):
+    """이미 보상을 받은 퀘스트일 때."""
+
+
+class AttendanceAlreadyClaimed(Exception):
+    """오늘 출석을 이미 했을 때."""
 
 
 class Database:
@@ -112,9 +237,8 @@ class Database:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.executescript(SCHEMA)
         self._conn = conn
-        self._seed_items()
+        self._migrate_sync()
 
     def _close_sync(self) -> None:
         if self._conn is not None:
@@ -127,31 +251,440 @@ class Database:
             raise RuntimeError("database is not connected")
         return self._conn
 
-    # ------------------------------------------------------------------ 조회
+    async def _run(self, func: Callable[..., Any], *args: Any) -> Any:
+        async with self._lock:
+            return await asyncio.to_thread(func, *args)
+
+    # ------------------------------------------------------------------ 마이그레이션
+
+    def _migrate_sync(self) -> None:
+        self.conn.executescript(BASE_SCHEMA)
+
+        user_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(users)")}
+        if "active_character_id" not in user_columns:
+            self.conn.execute("ALTER TABLE users ADD COLUMN active_character_id INTEGER")
+
+        shop_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(shop_items)")}
+        for column in ("stock", "per_user_limit", "available_until"):
+            if column not in shop_columns:
+                self.conn.execute(f"ALTER TABLE shop_items ADD COLUMN {column} INTEGER")
+
+        # v0 -> v2: users 테이블에 있던 성장 정보를 캐릭터로 옮긴다.
+        if {"level", "xp", "star", "aside_level"} <= user_columns:
+            legacy = self.conn.execute(
+                "SELECT user_id, level, xp, star, aside_level, active_character_id FROM users"
+            ).fetchall()
+            for row in legacy:
+                if row["active_character_id"] is not None:
+                    continue
+                existing = self.conn.execute(
+                    "SELECT id FROM characters WHERE user_id = ? ORDER BY id LIMIT 1",
+                    (row["user_id"],),
+                ).fetchone()
+                if existing is None:
+                    cursor = self.conn.execute(
+                        "INSERT INTO characters (user_id, name, level, xp, star, aside_level) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            row["user_id"],
+                            "트릭컬",
+                            row["level"],
+                            row["xp"],
+                            row["star"],
+                            row["aside_level"],
+                        ),
+                    )
+                    character_id = cursor.lastrowid
+                else:
+                    character_id = existing["id"]
+                self.conn.execute(
+                    "UPDATE users SET active_character_id = ? WHERE user_id = ?",
+                    (character_id, row["user_id"]),
+                )
+
+        self._seed_items()
+
+        if not self.conn.execute("SELECT 1 FROM seasons LIMIT 1").fetchone():
+            self.conn.execute("INSERT INTO seasons (number) VALUES (1)")
+
+        self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _seed_items(self) -> None:
+        now = int(time.time())
+        for item in SHOP_SEED:
+            available_until = now + item[9] * 3600 if item[9] else None
+            self.conn.execute(
+                "INSERT INTO shop_items "
+                "(name, description, price_currency, price_amount, reward_kind, "
+                " reward_currency, reward_amount, stock, per_user_limit, available_until) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING",
+                (*item[:9], available_until),
+            )
+
+    # ------------------------------------------------------------------ 공통 헬퍼
+
+    def _fetch_user(self, user_id: int) -> dict[str, Any]:
+        row = self.conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise RuntimeError(f"user row missing: {user_id}")
+        return dict(row)
+
+    def _ensure_user(self, user_id: int) -> dict[str, Any]:
+        row = self.conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if row is None:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO users (user_id, gold, crayon) VALUES (?, ?, ?)",
+                (
+                    user_id,
+                    economy.STARTING_BALANCE["gold"],
+                    economy.STARTING_BALANCE["crayon"],
+                ),
+            )
+            row = self.conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        return dict(row)
+
+    def _fetch_character(self, character_id: int) -> dict[str, Any]:
+        row = self.conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
+        if row is None:
+            raise RuntimeError(f"character row missing: {character_id}")
+        return dict(row)
+
+    def _ensure_character(self, user_id: int) -> dict[str, Any]:
+        user = self._ensure_user(user_id)
+        active_id = user.get("active_character_id")
+        if active_id:
+            row = self.conn.execute(
+                "SELECT * FROM characters WHERE id = ? AND user_id = ?", (active_id, user_id)
+            ).fetchone()
+            if row is not None:
+                return dict(row)
+
+        row = self.conn.execute(
+            "SELECT * FROM characters WHERE user_id = ? ORDER BY id LIMIT 1", (user_id,)
+        ).fetchone()
+        if row is None:
+            cursor = self.conn.execute(
+                "INSERT INTO characters (user_id, name) VALUES (?, ?)", (user_id, "트릭컬")
+            )
+            row = self.conn.execute(
+                "SELECT * FROM characters WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        self.conn.execute(
+            "UPDATE users SET active_character_id = ? WHERE user_id = ?", (row["id"], user_id)
+        )
+        return dict(row)
+
+    def _ledger(self, user_id: int, kind: str, currency: str, amount: int, detail: str = "") -> None:
+        self.conn.execute(
+            "INSERT INTO transactions (user_id, kind, currency, amount, detail) VALUES (?, ?, ?, ?, ?)",
+            (user_id, kind, currency, amount, detail),
+        )
+
+    def _spend_in_tx(self, user: dict[str, Any], costs: dict[str, int], kind: str, detail: str) -> None:
+        """트랜잭션 안에서 재화를 차감하고 원장에 남긴다."""
+        for currency, amount in costs.items():
+            if user[currency] < amount:
+                raise InsufficientFunds(currency, amount, user[currency])
+        for currency, amount in costs.items():
+            self.conn.execute(
+                f"UPDATE users SET {currency} = {currency} - ? WHERE user_id = ?",
+                (amount, user["user_id"]),
+            )
+            self._ledger(user["user_id"], kind, currency, -amount, detail)
+
+    def _grant_in_tx(self, user_id: int, rewards: dict[str, int], kind: str, detail: str) -> None:
+        for currency, amount in rewards.items():
+            if currency not in economy.CURRENCIES or amount <= 0:
+                continue
+            self.conn.execute(
+                f"UPDATE users SET {currency} = {currency} + ? WHERE user_id = ?",
+                (amount, user_id),
+            )
+            self._ledger(user_id, kind, currency, amount, detail)
+
+    def _record_admin(self, actor_id: int, action: str, target_id: int | None, detail: str) -> None:
+        self.conn.execute(
+            "INSERT INTO admin_actions (actor_id, action, target_id, detail) VALUES (?, ?, ?, ?)",
+            (actor_id, action, target_id, detail),
+        )
+
+    def _tx_begin(self) -> None:
+        self.conn.execute("BEGIN IMMEDIATE")
+
+    def _commit(self) -> None:
+        self.conn.execute("COMMIT")
+
+    def _rollback(self) -> None:
+        try:
+            self.conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+
+    # ------------------------------------------------------------------ 유저·캐릭터
+
+    async def get_profile(self, user_id: int) -> dict[str, Any]:
+        return await self._run(self._get_profile_sync, user_id)
 
     async def get_user(self, user_id: int) -> dict[str, Any]:
-        return await self._run(self._get_user_sync, user_id)
+        return await self._run(self._ensure_user, user_id)
 
-    async def list_items(self) -> list[dict[str, Any]]:
-        return await self._run(self._list_items_sync)
+    async def list_characters(self, user_id: int) -> list[dict[str, Any]]:
+        return await self._run(self._list_characters_sync, user_id)
 
-    # ------------------------------------------------------------------ 쓰기
+    async def create_character(
+        self, user_id: int, name: str, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """새 캐릭터를 만들고 활성 캐릭터로 지정한다."""
+        return await self._run(self._create_character_sync, user_id, name, unlimited)
 
-    async def add_currency(self, user_id: int, currency: str, amount: int) -> dict[str, Any]:
-        """재화를 더한다 (지급 명령)."""
-        return await self._run(self._add_currency_sync, user_id, currency, amount)
+    async def set_active_character(self, user_id: int, character_id: int) -> dict[str, Any]:
+        return await self._run(self._set_active_character_sync, user_id, character_id)
+
+    def _get_profile_sync(self, user_id: int) -> dict[str, Any]:
+        user = self._ensure_user(user_id)
+        character = self._ensure_character(user_id)
+        characters = [
+            dict(row)
+            for row in self.conn.execute(
+                "SELECT * FROM characters WHERE user_id = ? ORDER BY id", (user_id,)
+            )
+        ]
+        user["active_character_id"] = character["id"]
+        return {"user": user, "character": character, "characters": characters}
+
+    def _list_characters_sync(self, user_id: int) -> list[dict[str, Any]]:
+        self._ensure_user(user_id)
+        self._ensure_character(user_id)
+        return [
+            dict(row)
+            for row in self.conn.execute(
+                "SELECT * FROM characters WHERE user_id = ? ORDER BY id", (user_id,)
+            )
+        ]
+
+    def _create_character_sync(
+        self, user_id: int, name: str, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        name = name.strip()
+        if not name or len(name) > 20:
+            raise ValueError("캐릭터 이름은 1~20자여야 해요.")
+
+        self._ensure_user(user_id)
+        self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            count = self.conn.execute(
+                "SELECT COUNT(*) AS c FROM characters WHERE user_id = ?", (user_id,)
+            ).fetchone()["c"]
+            if count >= economy.MAX_CHARACTERS:
+                raise CharacterLimitReached
+            if self.conn.execute(
+                "SELECT 1 FROM characters WHERE user_id = ? AND name = ?", (user_id, name)
+            ).fetchone():
+                raise CharacterNameTaken
+
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(user, economy.CHARACTER_CREATE_COST, "character_create", name)
+
+            cursor = self.conn.execute(
+                "INSERT INTO characters (user_id, name) VALUES (?, ?)", (user_id, name)
+            )
+            character_id = cursor.lastrowid
+            self.conn.execute(
+                "UPDATE users SET active_character_id = ? WHERE user_id = ?",
+                (character_id, user_id),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_character(character_id), self._fetch_user(user_id)
+
+    def _set_active_character_sync(self, user_id: int, character_id: int) -> dict[str, Any]:
+        self._ensure_user(user_id)
+        row = self.conn.execute(
+            "SELECT * FROM characters WHERE id = ? AND user_id = ?", (character_id, user_id)
+        ).fetchone()
+        if row is None:
+            raise UnknownItem(character_id)
+        self.conn.execute(
+            "UPDATE users SET active_character_id = ? WHERE user_id = ?", (character_id, user_id)
+        )
+        return dict(row)
+
+    # ------------------------------------------------------------------ 재화·경험치
+
+    async def add_currency(
+        self,
+        user_id: int,
+        currency: str,
+        amount: int,
+        kind: str = "grant",
+        detail: str = "",
+    ) -> dict[str, Any]:
+        return await self._run(self._add_currency_sync, user_id, currency, amount, kind, detail)
+
+    async def record_admin(
+        self, actor_id: int, action: str, target_id: int | None = None, detail: str = ""
+    ) -> None:
+        await self._run(self._record_admin, actor_id, action, target_id, detail)
+
+    async def revoke_currency(
+        self, user_id: int, currency: str, amount: int, actor_id: int, detail: str = ""
+    ) -> dict[str, Any]:
+        return await self._run(
+            self._revoke_currency_sync, user_id, currency, amount, actor_id, detail
+        )
 
     async def add_xp(self, user_id: int, amount: int) -> tuple[dict[str, Any], int]:
-        """경험치를 더하고 자동 레벨업을 적용한다. (갱신된 유저, 오른 레벨 수)"""
         return await self._run(self._add_xp_sync, user_id, amount)
 
-    async def breakthrough(self, user_id: int, unlimited: bool = False) -> dict[str, Any]:
-        """크레용·골드를 내고 성급을 1 올린다. unlimited 면 무료."""
+    async def bump_quest(self, user_id: int, quest_key: str, amount: int = 1) -> None:
+        await self._run(self._bump_quest_sync, user_id, quest_key, amount)
+
+    def _add_currency_sync(
+        self, user_id: int, currency: str, amount: int, kind: str, detail: str
+    ) -> dict[str, Any]:
+        if currency not in economy.CURRENCIES:
+            raise ValueError(f"unknown currency: {currency}")
+        if amount < 0:
+            raise ValueError("amount must be non-negative")
+        self._ensure_user(user_id)
+        self._tx_begin()
+        try:
+            self._grant_in_tx(user_id, {currency: amount}, kind, detail)
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_user(user_id)
+
+    def _revoke_currency_sync(
+        self, user_id: int, currency: str, amount: int, actor_id: int, detail: str
+    ) -> dict[str, Any]:
+        if currency not in economy.CURRENCIES:
+            raise ValueError(f"unknown currency: {currency}")
+        if amount <= 0:
+            raise ValueError("amount must be positive")
+        self._ensure_user(user_id)
+        self._tx_begin()
+        try:
+            user = self._fetch_user(user_id)
+            if user[currency] < amount:
+                raise InsufficientFunds(currency, amount, user[currency])
+            self.conn.execute(
+                f"UPDATE users SET {currency} = {currency} - ? WHERE user_id = ?",
+                (amount, user_id),
+            )
+            self._ledger(user_id, "revoke", currency, -amount, detail)
+            self._record_admin(actor_id, "revoke", user_id, f"{currency} {amount} {detail}".strip())
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_user(user_id)
+
+    def _add_xp_sync(self, user_id: int, amount: int) -> tuple[dict[str, Any], int]:
+        if amount < 0:
+            raise ValueError("amount must be non-negative")
+        self._ensure_user(user_id)
+        character = self._ensure_character(user_id)
+        progress = economy.apply_xp(
+            character["level"], character["xp"], character["star"], amount
+        )
+        self.conn.execute(
+            "UPDATE characters SET level = ?, xp = ? WHERE id = ?",
+            (progress.level, progress.xp, character["id"]),
+        )
+        return self._fetch_character(character["id"]), progress.levels_gained
+
+    def _bump_quest_sync(self, user_id: int, quest_key: str, amount: int = 1) -> None:
+        if quest_key not in economy.QUEST_BY_KEY:
+            return
+        day = economy.day_key()
+        self._ensure_user(user_id)
+        self.conn.execute(
+            "INSERT INTO quest_progress (user_id, day, quest_key, progress) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, day, quest_key) DO UPDATE SET progress = progress + ?",
+            (user_id, day, quest_key, amount, amount),
+        )
+
+    # ------------------------------------------------------------------ 성장 명령
+
+    async def breakthrough(
+        self, user_id: int, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         return await self._run(self._breakthrough_sync, user_id, unlimited)
 
-    async def level_up_aside(self, user_id: int, unlimited: bool = False) -> dict[str, Any]:
-        """슈카롱을 내고 어사이드 레벨을 1 올린다. unlimited 면 무료."""
+    async def level_up_aside(
+        self, user_id: int, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         return await self._run(self._level_up_aside_sync, user_id, unlimited)
+
+    def _breakthrough_sync(
+        self, user_id: int, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        self._ensure_user(user_id)
+        character = self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            character = self._fetch_character(character["id"])
+            cost = economy.breakthrough_cost(character["star"])
+            if character["star"] >= economy.MAX_STAR or cost is None:
+                raise MaxStarReached
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(
+                    user, cost, "breakthrough", f"star {character['star']}->{character['star'] + 1}"
+                )
+            self.conn.execute(
+                "UPDATE characters SET star = star + 1 WHERE id = ?", (character["id"],)
+            )
+            self._bump_quest_sync(user_id, "breakthrough")
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_character(character["id"]), self._fetch_user(user_id)
+
+    def _level_up_aside_sync(
+        self, user_id: int, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        self._ensure_user(user_id)
+        character = self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            character = self._fetch_character(character["id"])
+            if character["aside_level"] >= economy.MAX_ASIDE_LEVEL:
+                raise MaxAsideLevelReached
+            cost = economy.aside_cost(character["aside_level"])
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                if user["shukaron"] < cost:
+                    raise InsufficientFunds("shukaron", cost, user["shukaron"])
+                self.conn.execute(
+                    "UPDATE users SET shukaron = shukaron - ? WHERE user_id = ?",
+                    (cost, user_id),
+                )
+                self._ledger(
+                    user_id,
+                    "aside",
+                    "shukaron",
+                    -cost,
+                    f"aside {character['aside_level']}->{character['aside_level'] + 1}",
+                )
+            self.conn.execute(
+                "UPDATE characters SET aside_level = aside_level + 1 WHERE id = ?",
+                (character["id"],),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_character(character["id"]), self._fetch_user(user_id)
+
+    # ------------------------------------------------------------------ 송금
 
     async def transfer(
         self,
@@ -161,196 +694,9 @@ class Database:
         amount: int,
         unlimited: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """한 유저의 재화를 다른 유저에게 옮긴다. (보낸 사람, 받은 사람)"""
         return await self._run(
             self._transfer_sync, sender_id, receiver_id, currency, amount, unlimited
         )
-
-    async def purchase(
-        self, user_id: int, item_id: int, unlimited: bool = False
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """아이템을 사고 보상을 지급한다. (아이템, 갱신된 유저) unlimited 면 무료."""
-        return await self._run(self._purchase_sync, user_id, item_id, unlimited)
-
-    # ------------------------------------------------------------------ 동기 구현
-
-    async def _run(self, func: Callable[..., Any], *args: Any) -> Any:
-        async with self._lock:
-            return await asyncio.to_thread(func, *args)
-
-    def _seed_items(self) -> None:
-        self.conn.executemany(
-            "INSERT INTO shop_items "
-            "(name, description, price_currency, price_amount, reward_kind, reward_currency, reward_amount) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING",
-            SHOP_SEED,
-        )
-
-    def _ensure_user(self, user_id: int) -> None:
-        if self._fetch_optional(user_id) is None:
-            self.conn.execute(
-                "INSERT OR IGNORE INTO users (user_id, gold, crayon) VALUES (?, ?, ?)",
-                (
-                    user_id,
-                    economy.STARTING_BALANCE["gold"],
-                    economy.STARTING_BALANCE["crayon"],
-                ),
-            )
-
-    def _fetch_optional(self, user_id: int) -> sqlite3.Row | None:
-        return self.conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
-
-    def _fetch_user(self, user_id: int) -> dict[str, Any]:
-        row = self._fetch_optional(user_id)
-        if row is None:
-            raise RuntimeError(f"user row missing: {user_id}")
-        return dict(row)
-
-    def _rollback(self) -> None:
-        try:
-            self.conn.execute("ROLLBACK")
-        except sqlite3.Error:
-            pass
-
-    def _get_user_sync(self, user_id: int) -> dict[str, Any]:
-        self._ensure_user(user_id)
-        return self._fetch_user(user_id)
-
-    def _list_items_sync(self) -> list[dict[str, Any]]:
-        rows = self.conn.execute("SELECT * FROM shop_items WHERE enabled = 1 ORDER BY id").fetchall()
-        return [dict(row) for row in rows]
-
-    def _add_currency_sync(self, user_id: int, currency: str, amount: int) -> dict[str, Any]:
-        if currency not in economy.CURRENCIES:
-            raise ValueError(f"unknown currency: {currency}")
-        if amount < 0:
-            raise ValueError("amount must be non-negative")
-        self._ensure_user(user_id)
-        self.conn.execute(
-            f"UPDATE users SET {currency} = {currency} + ? WHERE user_id = ?",
-            (amount, user_id),
-        )
-        return self._fetch_user(user_id)
-
-    def _add_xp_sync(self, user_id: int, amount: int) -> tuple[dict[str, Any], int]:
-        if amount < 0:
-            raise ValueError("amount must be non-negative")
-        self._ensure_user(user_id)
-        row = self._fetch_user(user_id)
-        progress = economy.apply_xp(row["level"], row["xp"], row["star"], amount)
-        self.conn.execute(
-            "UPDATE users SET level = ?, xp = ? WHERE user_id = ?",
-            (progress.level, progress.xp, user_id),
-        )
-        return self._fetch_user(user_id), progress.levels_gained
-
-    def _breakthrough_sync(self, user_id: int, unlimited: bool = False) -> dict[str, Any]:
-        self._ensure_user(user_id)
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            row = self._fetch_user(user_id)
-            cost = economy.breakthrough_cost(row["star"])
-            if row["star"] >= economy.MAX_STAR or cost is None:
-                raise MaxStarReached
-            if unlimited:
-                self.conn.execute(
-                    "UPDATE users SET star = star + 1 WHERE user_id = ?", (user_id,)
-                )
-            else:
-                for currency, amount in cost.items():
-                    if row[currency] < amount:
-                        raise InsufficientFunds(currency, amount, row[currency])
-                deductions = ", ".join(f"{currency} = {currency} - ?" for currency in cost)
-                self.conn.execute(
-                    f"UPDATE users SET {deductions}, star = star + 1 WHERE user_id = ?",
-                    (*cost.values(), user_id),
-                )
-            self.conn.execute("COMMIT")
-        except BaseException:
-            self._rollback()
-            raise
-        return self._fetch_user(user_id)
-
-    def _level_up_aside_sync(self, user_id: int, unlimited: bool = False) -> dict[str, Any]:
-        self._ensure_user(user_id)
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            row = self._fetch_user(user_id)
-            if row["aside_level"] >= economy.MAX_ASIDE_LEVEL:
-                raise MaxAsideLevelReached
-            cost = economy.aside_cost(row["aside_level"])
-            if unlimited:
-                self.conn.execute(
-                    "UPDATE users SET aside_level = aside_level + 1 WHERE user_id = ?",
-                    (user_id,),
-                )
-            else:
-                if row["shukaron"] < cost:
-                    raise InsufficientFunds("shukaron", cost, row["shukaron"])
-                self.conn.execute(
-                    "UPDATE users SET shukaron = shukaron - ?, aside_level = aside_level + 1 "
-                    "WHERE user_id = ?",
-                    (cost, user_id),
-                )
-            self.conn.execute("COMMIT")
-        except BaseException:
-            self._rollback()
-            raise
-        return self._fetch_user(user_id)
-
-    def _purchase_sync(
-        self, user_id: int, item_id: int, unlimited: bool = False
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        item_row = self.conn.execute(
-            "SELECT * FROM shop_items WHERE id = ? AND enabled = 1", (item_id,)
-        ).fetchone()
-        if item_row is None:
-            raise UnknownItem(item_id)
-        item = dict(item_row)
-        self._ensure_user(user_id)
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            row = self._fetch_user(user_id)
-            price = item["price_amount"]
-            currency = item["price_currency"]
-            if not unlimited:
-                if row[currency] < price:
-                    raise InsufficientFunds(currency, price, row[currency])
-                self.conn.execute(
-                    f"UPDATE users SET {currency} = {currency} - ? WHERE user_id = ?",
-                    (price, user_id),
-                )
-
-            if item["reward_kind"] == "currency":
-                reward_currency = item["reward_currency"]
-                if reward_currency not in economy.CURRENCIES:
-                    raise ValueError(f"unknown reward currency: {reward_currency}")
-                self.conn.execute(
-                    f"UPDATE users SET {reward_currency} = {reward_currency} + ? WHERE user_id = ?",
-                    (item["reward_amount"], user_id),
-                )
-            elif item["reward_kind"] == "xp":
-                current = self._fetch_user(user_id)
-                progress = economy.apply_xp(
-                    current["level"], current["xp"], current["star"], item["reward_amount"]
-                )
-                self.conn.execute(
-                    "UPDATE users SET level = ?, xp = ? WHERE user_id = ?",
-                    (progress.level, progress.xp, user_id),
-                )
-            else:
-                raise ValueError(f"unknown reward kind: {item['reward_kind']}")
-
-            self.conn.execute(
-                "INSERT INTO inventory (user_id, item_id, quantity) VALUES (?, ?, 1) "
-                "ON CONFLICT(user_id, item_id) DO UPDATE SET quantity = quantity + 1",
-                (user_id, item_id),
-            )
-            self.conn.execute("COMMIT")
-        except BaseException:
-            self._rollback()
-            raise
-        return item, self._fetch_user(user_id)
 
     def _transfer_sync(
         self,
@@ -358,7 +704,7 @@ class Database:
         receiver_id: int,
         currency: str,
         amount: int,
-        unlimited: bool = False,
+        unlimited: bool,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if currency not in economy.CURRENCIES:
             raise ValueError(f"unknown currency: {currency}")
@@ -369,7 +715,9 @@ class Database:
 
         self._ensure_user(sender_id)
         self._ensure_user(receiver_id)
-        self.conn.execute("BEGIN IMMEDIATE")
+        self._ensure_character(sender_id)
+        self._ensure_character(receiver_id)
+        self._tx_begin()
         try:
             sender = self._fetch_user(sender_id)
             if not unlimited:
@@ -379,12 +727,496 @@ class Database:
                     f"UPDATE users SET {currency} = {currency} - ? WHERE user_id = ?",
                     (amount, sender_id),
                 )
+                self._ledger(sender_id, "transfer_out", currency, -amount, f"to {receiver_id}")
             self.conn.execute(
                 f"UPDATE users SET {currency} = {currency} + ? WHERE user_id = ?",
                 (amount, receiver_id),
             )
-            self.conn.execute("COMMIT")
+            self._ledger(receiver_id, "transfer_in", currency, amount, f"from {sender_id}")
+            self._commit()
         except BaseException:
             self._rollback()
             raise
         return self._fetch_user(sender_id), self._fetch_user(receiver_id)
+
+    # ------------------------------------------------------------------ 상점·인벤토리
+
+    async def list_items(self, include_disabled: bool = False) -> list[dict[str, Any]]:
+        return await self._run(self._list_items_sync, include_disabled)
+
+    async def purchase(
+        self, user_id: int, item_id: int, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any], int]:
+        return await self._run(self._purchase_sync, user_id, item_id, unlimited)
+
+    async def inventory(self, user_id: int) -> list[dict[str, Any]]:
+        return await self._run(self._inventory_sync, user_id)
+
+    async def use_item(
+        self, user_id: int, item_id: int
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        return await self._run(self._use_item_sync, user_id, item_id)
+
+    async def history(self, user_id: int, limit: int = 10) -> list[dict[str, Any]]:
+        return await self._run(self._history_sync, user_id, limit)
+
+    def _list_items_sync(self, include_disabled: bool) -> list[dict[str, Any]]:
+        query = "SELECT * FROM shop_items"
+        if not include_disabled:
+            query += " WHERE enabled = 1"
+        query += " ORDER BY id"
+        return [dict(row) for row in self.conn.execute(query)]
+
+    def _purchase_sync(
+        self, user_id: int, item_id: int, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, Any], int]:
+        item_row = self.conn.execute(
+            "SELECT * FROM shop_items WHERE id = ?", (item_id,)
+        ).fetchone()
+        if item_row is None:
+            raise UnknownItem(item_id)
+        item = dict(item_row)
+
+        self._ensure_user(user_id)
+        self._tx_begin()
+        try:
+            now = int(time.time())
+            if not item["enabled"]:
+                raise UnknownItem(item_id)
+            if item["available_until"] is not None and item["available_until"] < now:
+                raise ShopUnavailable
+            if item["stock"] is not None and item["stock"] <= 0:
+                raise OutOfStock
+
+            bought_row = self.conn.execute(
+                "SELECT count FROM purchase_counts WHERE user_id = ? AND item_id = ?",
+                (user_id, item_id),
+            ).fetchone()
+            bought = bought_row["count"] if bought_row else 0
+            if item["per_user_limit"] is not None and bought >= item["per_user_limit"]:
+                raise ShopLimitReached
+
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(
+                    user,
+                    {item["price_currency"]: item["price_amount"]},
+                    "purchase",
+                    item["name"],
+                )
+            if item["stock"] is not None:
+                self.conn.execute(
+                    "UPDATE shop_items SET stock = stock - 1 WHERE id = ?", (item_id,)
+                )
+            self.conn.execute(
+                "INSERT INTO inventory (user_id, item_id, quantity) VALUES (?, ?, 1) "
+                "ON CONFLICT(user_id, item_id) DO UPDATE SET quantity = quantity + 1",
+                (user_id, item_id),
+            )
+            self.conn.execute(
+                "INSERT INTO purchase_counts (user_id, item_id, count) VALUES (?, ?, 1) "
+                "ON CONFLICT(user_id, item_id) DO UPDATE SET count = count + 1",
+                (user_id, item_id),
+            )
+            self._bump_quest_sync(user_id, "purchase")
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+
+        owned = self.conn.execute(
+            "SELECT quantity FROM inventory WHERE user_id = ? AND item_id = ?",
+            (user_id, item_id),
+        ).fetchone()
+        return item, self._fetch_user(user_id), owned["quantity"] if owned else 0
+
+    def _inventory_sync(self, user_id: int) -> list[dict[str, Any]]:
+        self._ensure_user(user_id)
+        rows = self.conn.execute(
+            "SELECT s.*, i.quantity FROM inventory i JOIN shop_items s ON s.id = i.item_id "
+            "WHERE i.user_id = ? AND i.quantity > 0 ORDER BY s.id",
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _use_item_sync(
+        self, user_id: int, item_id: int
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        self._ensure_user(user_id)
+        character = self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            item_row = self.conn.execute(
+                "SELECT * FROM shop_items WHERE id = ?", (item_id,)
+            ).fetchone()
+            if item_row is None:
+                raise UnknownItem(item_id)
+            item = dict(item_row)
+
+            owned = self.conn.execute(
+                "SELECT quantity FROM inventory WHERE user_id = ? AND item_id = ?",
+                (user_id, item_id),
+            ).fetchone()
+            if owned is None or owned["quantity"] <= 0:
+                raise UnknownItem(item_id)
+
+            self.conn.execute(
+                "UPDATE inventory SET quantity = quantity - 1 WHERE user_id = ? AND item_id = ?",
+                (user_id, item_id),
+            )
+            if item["reward_kind"] == "currency":
+                currency = item["reward_currency"]
+                if currency not in economy.CURRENCIES:
+                    raise ValueError(f"unknown reward currency: {currency}")
+                self._grant_in_tx(
+                    user_id, {currency: item["reward_amount"]}, "item_use", item["name"]
+                )
+            elif item["reward_kind"] == "xp":
+                progress = economy.apply_xp(
+                    character["level"], character["xp"], character["star"], item["reward_amount"]
+                )
+                self.conn.execute(
+                    "UPDATE characters SET level = ?, xp = ? WHERE id = ?",
+                    (progress.level, progress.xp, character["id"]),
+                )
+            else:
+                raise ValueError(f"unknown reward kind: {item['reward_kind']}")
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return item, self._fetch_character(character["id"]), self._fetch_user(user_id)
+
+    def _history_sync(self, user_id: int, limit: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (user_id, max(1, min(limit, 25))),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------ 퀘스트·출석
+
+    async def quests(self, user_id: int) -> list[dict[str, Any]]:
+        return await self._run(self._quests_sync, user_id)
+
+    async def claim_quest(
+        self, user_id: int, quest_key: str
+    ) -> tuple[Any, dict[str, Any]]:
+        return await self._run(self._claim_quest_sync, user_id, quest_key)
+
+    async def claim_attendance(
+        self, user_id: int
+    ) -> tuple[dict[str, Any], dict[str, int], int]:
+        return await self._run(self._claim_attendance_sync, user_id)
+
+    def _quests_sync(self, user_id: int) -> list[dict[str, Any]]:
+        day = economy.day_key()
+        self._ensure_user(user_id)
+        progress_rows = {
+            row["quest_key"]: row["progress"]
+            for row in self.conn.execute(
+                "SELECT quest_key, progress FROM quest_progress WHERE user_id = ? AND day = ?",
+                (user_id, day),
+            )
+        }
+        claimed = {
+            row["quest_key"]
+            for row in self.conn.execute(
+                "SELECT quest_key FROM quest_claims WHERE user_id = ? AND day = ?",
+                (user_id, day),
+            )
+        }
+        result = []
+        for quest in economy.QUEST_TEMPLATES:
+            result.append(
+                {
+                    "key": quest.key,
+                    "title": quest.title,
+                    "goal": quest.goal,
+                    "rewards": quest.rewards,
+                    "progress": min(progress_rows.get(quest.key, 0), quest.goal),
+                    "claimed": quest.key in claimed,
+                }
+            )
+        return result
+
+    def _claim_quest_sync(
+        self, user_id: int, quest_key: str
+    ) -> tuple[Any, dict[str, Any]]:
+        quest = economy.QUEST_BY_KEY.get(quest_key)
+        if quest is None:
+            raise ValueError(f"unknown quest: {quest_key}")
+        day = economy.day_key()
+        self._ensure_user(user_id)
+        self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            if self.conn.execute(
+                "SELECT 1 FROM quest_claims WHERE user_id = ? AND day = ? AND quest_key = ?",
+                (user_id, day, quest_key),
+            ).fetchone():
+                raise QuestAlreadyClaimed
+            row = self.conn.execute(
+                "SELECT progress FROM quest_progress WHERE user_id = ? AND day = ? AND quest_key = ?",
+                (user_id, day, quest_key),
+            ).fetchone()
+            progress = row["progress"] if row else 0
+            if progress < quest.goal:
+                raise QuestNotCompleted(progress, quest.goal)
+            self.conn.execute(
+                "INSERT INTO quest_claims (user_id, day, quest_key) VALUES (?, ?, ?)",
+                (user_id, day, quest_key),
+            )
+            self._grant_in_tx(user_id, quest.rewards, "quest", quest.title)
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return quest, self._fetch_user(user_id)
+
+    def _claim_attendance_sync(
+        self, user_id: int
+    ) -> tuple[dict[str, Any], dict[str, int], int]:
+        today = economy.day_key()
+        yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+        self._ensure_user(user_id)
+        self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            if self.conn.execute(
+                "SELECT 1 FROM attendance WHERE user_id = ? AND day = ?", (user_id, today)
+            ).fetchone():
+                raise AttendanceAlreadyClaimed
+            previous = self.conn.execute(
+                "SELECT streak FROM attendance WHERE user_id = ? AND day = ?",
+                (user_id, yesterday),
+            ).fetchone()
+            streak = (previous["streak"] + 1) if previous else 1
+            rewards = economy.attendance_rewards(streak)
+            self.conn.execute(
+                "INSERT INTO attendance (user_id, day, streak) VALUES (?, ?, ?)",
+                (user_id, today, streak),
+            )
+            self._grant_in_tx(user_id, rewards, "attendance", f"streak {streak}")
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_user(user_id), rewards, streak
+
+    # ------------------------------------------------------------------ 운영 기능
+
+    async def add_item(self, actor_id: int, **fields: Any) -> dict[str, Any]:
+        return await self._run(self._add_item_sync, actor_id, fields)
+
+    async def disable_item(self, item_id: int, actor_id: int) -> dict[str, Any]:
+        return await self._run(self._disable_item_sync, item_id, actor_id)
+
+    async def grant_item(
+        self, user_id: int, item_id: int, quantity: int, actor_id: int
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._run(self._grant_item_sync, user_id, item_id, quantity, actor_id)
+
+    async def audit_log(self, limit: int = 15) -> list[dict[str, Any]]:
+        return await self._run(self._audit_log_sync, limit)
+
+    async def current_season(self) -> dict[str, Any]:
+        return await self._run(self._current_season_sync)
+
+    async def leaderboard(self, limit: int = 10) -> list[dict[str, Any]]:
+        return await self._run(self._leaderboard_sync, limit)
+
+    async def close_season(self, actor_id: int) -> dict[str, Any]:
+        return await self._run(self._close_season_sync, actor_id)
+
+    async def get_guild_settings(self, guild_id: int) -> dict[str, Any]:
+        return await self._run(self._get_guild_settings_sync, guild_id)
+
+    async def update_guild_settings(self, guild_id: int, **fields: Any) -> dict[str, Any]:
+        return await self._run(self._update_guild_settings_sync, guild_id, fields)
+
+    async def backup(self, directory: str, keep: int) -> str:
+        return await self._run(self._backup_sync, directory, keep)
+
+    def _add_item_sync(self, actor_id: int, fields: dict[str, Any]) -> dict[str, Any]:
+        name = str(fields["name"]).strip()
+        price_currency = str(fields["price_currency"])
+        reward_kind = str(fields["reward_kind"])
+        reward_currency = fields.get("reward_currency")
+        if not name or len(name) > 40:
+            raise ValueError("아이템 이름은 1~40자여야 해요.")
+        if price_currency not in economy.CURRENCIES:
+            raise ValueError(f"unknown currency: {price_currency}")
+        if int(fields["price_amount"]) <= 0 or int(fields["reward_amount"]) <= 0:
+            raise ValueError("가격과 보상 수량은 1 이상이어야 해요.")
+        if reward_kind == "currency" and reward_currency not in economy.CURRENCIES:
+            raise ValueError(f"unknown currency: {reward_currency}")
+        if reward_kind not in {"currency", "xp"}:
+            raise ValueError(f"unknown reward kind: {reward_kind}")
+
+        duration_hours = fields.get("duration_hours")
+        available_until = int(time.time()) + int(duration_hours) * 3600 if duration_hours else None
+        try:
+            cursor = self.conn.execute(
+                "INSERT INTO shop_items "
+                "(name, description, price_currency, price_amount, reward_kind, "
+                " reward_currency, reward_amount, stock, per_user_limit, available_until) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    name,
+                    str(fields.get("description", "")).strip(),
+                    price_currency,
+                    int(fields["price_amount"]),
+                    reward_kind,
+                    reward_currency if reward_kind == "currency" else None,
+                    int(fields["reward_amount"]),
+                    fields.get("stock"),
+                    fields.get("per_user_limit"),
+                    available_until,
+                ),
+            )
+        except sqlite3.IntegrityError as error:
+            raise ValueError("같은 이름의 아이템이 이미 있어요.") from error
+
+        self._record_admin(actor_id, "item_add", None, name)
+        row = self.conn.execute(
+            "SELECT * FROM shop_items WHERE id = ?", (cursor.lastrowid,)
+        ).fetchone()
+        return dict(row)
+
+    def _disable_item_sync(self, item_id: int, actor_id: int) -> dict[str, Any]:
+        row = self.conn.execute("SELECT * FROM shop_items WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            raise UnknownItem(item_id)
+        self.conn.execute("UPDATE shop_items SET enabled = 0 WHERE id = ?", (item_id,))
+        self.conn.commit()
+        self._record_admin(actor_id, "item_disable", None, row["name"])
+        updated = self.conn.execute(
+            "SELECT * FROM shop_items WHERE id = ?", (item_id,)
+        ).fetchone()
+        return dict(updated)
+
+    def _grant_item_sync(
+        self, user_id: int, item_id: int, quantity: int, actor_id: int
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if not 1 <= quantity <= 100:
+            raise ValueError("수량은 1~100 사이여야 해요.")
+        item_row = self.conn.execute("SELECT * FROM shop_items WHERE id = ?", (item_id,)).fetchone()
+        if item_row is None:
+            raise UnknownItem(item_id)
+        self._ensure_user(user_id)
+        self._tx_begin()
+        try:
+            self.conn.execute(
+                "INSERT INTO inventory (user_id, item_id, quantity) VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id, item_id) DO UPDATE SET quantity = quantity + ?",
+                (user_id, item_id, quantity, quantity),
+            )
+            self._ledger(user_id, "admin_item", "item", quantity, item_row["name"])
+            self._record_admin(actor_id, "item_grant", user_id, f"{item_row['name']} x{quantity}")
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return dict(item_row), self._fetch_user(user_id)
+
+    def _audit_log_sync(self, limit: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM admin_actions ORDER BY id DESC LIMIT ?", (max(1, min(limit, 30)),)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _current_season_sync(self) -> dict[str, Any]:
+        row = self.conn.execute(
+            "SELECT * FROM seasons WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            number = self.conn.execute("SELECT COALESCE(MAX(number), 0) + 1 AS n FROM seasons").fetchone()["n"]
+            cursor = self.conn.execute("INSERT INTO seasons (number) VALUES (?)", (number,))
+            row = self.conn.execute("SELECT * FROM seasons WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return dict(row)
+
+    def _leaderboard_sync(self, limit: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT c.user_id, c.name, c.level, c.xp, c.star, c.aside_level FROM characters c "
+            "ORDER BY c.level DESC, c.xp DESC, c.id ASC LIMIT ?",
+            (max(1, min(limit, 25)),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _close_season_sync(self, actor_id: int) -> dict[str, Any]:
+        self._tx_begin()
+        try:
+            season = self._current_season_sync()
+            top = self._leaderboard_sync(10)
+            for rank, row in enumerate(top, start=1):
+                self.conn.execute(
+                    "INSERT INTO season_results (season_id, rank, user_id, name, level, star) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (season["id"], rank, row["user_id"], row["name"], row["level"], row["star"]),
+                )
+            for rank, rewards in economy.SEASON_REWARDS.items():
+                if rank <= len(top):
+                    self._grant_in_tx(
+                        top[rank - 1]["user_id"], rewards, "season", f"rank {rank}"
+                    )
+            self.conn.execute("UPDATE seasons SET ended_at = unixepoch() WHERE id = ?", (season["id"],))
+            self.conn.execute("UPDATE characters SET level = 1, xp = 0")
+            new_number = season["number"] + 1
+            self.conn.execute("INSERT INTO seasons (number) VALUES (?)", (new_number,))
+            self._record_admin(actor_id, "season_close", None, f"{season['number']} -> {new_number}")
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return {"season": season, "results": top, "new_number": new_number}
+
+    def _get_guild_settings_sync(self, guild_id: int) -> dict[str, Any]:
+        row = self.conn.execute(
+            "SELECT * FROM guild_settings WHERE guild_id = ?", (guild_id,)
+        ).fetchone()
+        if row is None:
+            return {
+                "guild_id": guild_id,
+                "announce_channel_id": None,
+                "xp_cooldown": None,
+                "levelup_announce": None,
+            }
+        return dict(row)
+
+    def _update_guild_settings_sync(self, guild_id: int, fields: dict[str, Any]) -> dict[str, Any]:
+        allowed = {"announce_channel_id", "xp_cooldown", "levelup_announce"}
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if not updates:
+            return self._get_guild_settings_sync(guild_id)
+
+        self._ensure_guild_settings(guild_id)
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        self.conn.execute(
+            f"UPDATE guild_settings SET {assignments} WHERE guild_id = ?",
+            (*updates.values(), guild_id),
+        )
+        return self._get_guild_settings_sync(guild_id)
+
+    def _ensure_guild_settings(self, guild_id: int) -> None:
+        self.conn.execute(
+            "INSERT INTO guild_settings (guild_id) VALUES (?) ON CONFLICT(guild_id) DO NOTHING",
+            (guild_id,),
+        )
+
+    def _backup_sync(self, directory: str, keep: int) -> str:
+        target_dir = Path(directory).expanduser()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"trickcal-{time.strftime('%Y%m%d-%H%M%S')}.db"
+        destination = sqlite3.connect(target)
+        try:
+            self.conn.backup(destination)
+        finally:
+            destination.close()
+
+        backups = sorted(
+            target_dir.glob("trickcal-*.db"), key=lambda path: path.stat().st_mtime, reverse=True
+        )
+        for stale in backups[max(keep, 1):]:
+            stale.unlink(missing_ok=True)
+        return str(target)

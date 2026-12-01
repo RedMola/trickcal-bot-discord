@@ -2,49 +2,32 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import discord
 
 import economy
 
+KIND_LABELS = {
+    "grant": "지급",
+    "revoke": "회수",
+    "transfer_in": "송금 받음",
+    "transfer_out": "송금 보냄",
+    "purchase": "구매",
+    "breakthrough": "돌파",
+    "aside": "어사이드",
+    "quest": "퀘스트",
+    "attendance": "출석",
+    "item_use": "아이템 사용",
+    "admin_item": "운영 지급",
+    "season": "시즌 보상",
+    "character_create": "캐릭터 생성",
+}
+
 
 def format_number(value: int) -> str:
     return f"{value:,}"
-
-
-def wallet_embed(
-    user: dict[str, Any], title: str = "지갑", unlimited: bool = False
-) -> discord.Embed:
-    embed = discord.Embed(title=title, colour=0xF7A8B8)
-    if unlimited:
-        embed.description = "\n".join(
-            f"{economy.CURRENCY_NAMES[currency]} **∞**"
-            for currency in economy.CURRENCIES
-        )
-    else:
-        embed.description = "\n".join(
-            f"{economy.CURRENCY_NAMES[currency]} **{format_number(user[currency])}**"
-            for currency in economy.CURRENCIES
-        )
-
-    cap = economy.max_level_for_star(user["star"])
-    cap_text = "무제한" if cap is None else f"Lv.{cap}"
-    need = economy.xp_to_next_level(user["level"])
-    level_line = (
-        f"**Lv.{user['level']}** / 상한 {cap_text}\n"
-        f"경험치 `{format_number(user['xp'])} / {format_number(need)}`"
-    )
-    if economy.is_level_capped(user["level"], user["star"]):
-        level_line += "\n-# 상한 도달 · `/돌파`로 성급을 올릴 수 있어요"
-    embed.add_field(name="성장", value=level_line, inline=True)
-
-    stars = "★" * user["star"] + "☆" * (economy.MAX_STAR - user["star"])
-    aside_line = f"{stars}\n어사이드 **Lv.{user['aside_level']}** / {economy.MAX_ASIDE_LEVEL}"
-    embed.add_field(name="성급 · 어사이드", value=aside_line, inline=True)
-
-    embed.set_footer(text="서버 매니저 · 재화 무한" if unlimited else "트릭컬 봇")
-    return embed
 
 
 def cost_text(costs: dict[str, int]) -> str:
@@ -54,26 +37,219 @@ def cost_text(costs: dict[str, int]) -> str:
     )
 
 
-def shop_embed(items: list[dict[str, Any]]) -> discord.Embed:
-    embed = discord.Embed(
-        title="상점",
-        colour=0x8AC6D1,
-        description="`/구매`로 아이템을 살 수 있어요.",
+def reward_text(rewards: dict[str, int]) -> str:
+    return ", ".join(
+        f"{economy.CURRENCY_NAMES[currency]} {format_number(amount)}"
+        for currency, amount in rewards.items()
     )
-    for item in items:
-        price = f"{economy.CURRENCY_NAMES[item['price_currency']]} {format_number(item['price_amount'])}"
-        if item["reward_kind"] == "xp":
-            reward = f"경험치 {format_number(item['reward_amount'])}"
-        else:
-            reward = (
-                f"{economy.CURRENCY_NAMES[item['reward_currency']]} "
-                f"{format_number(item['reward_amount'])}"
-            )
+
+
+def star_text(star: int) -> str:
+    return "★" * star + "☆" * (economy.MAX_STAR - star)
+
+
+def level_text(character: dict[str, Any]) -> str:
+    cap = economy.max_level_for_star(character["star"])
+    cap_text = "무제한" if cap is None else f"Lv.{cap}"
+    need = economy.xp_to_next_level(character["level"])
+    text = (
+        f"**Lv.{character['level']}** / 상한 {cap_text}\n"
+        f"경험치 `{format_number(character['xp'])} / {format_number(need)}`"
+    )
+    if economy.is_level_capped(character["level"], character["star"]):
+        text += "\n-# 상한 도달 · `/돌파`로 성급을 올릴 수 있어요"
+    return text
+
+
+def wallet_embed(
+    user: dict[str, Any],
+    character: dict[str, Any],
+    title: str = "지갑",
+    unlimited: bool = False,
+) -> discord.Embed:
+    embed = discord.Embed(title=title, colour=0xF7A8B8)
+    embed.description = "\n".join(
+        f"{economy.CURRENCY_NAMES[currency]} "
+        f"**{'∞' if unlimited else format_number(user[currency])}**"
+        for currency in economy.CURRENCIES
+    )
+    embed.add_field(name="성장", value=level_text(character), inline=True)
+    embed.add_field(
+        name=f"캐릭터 · {character['name']}",
+        value=(
+            f"{star_text(character['star'])}\n"
+            f"어사이드 **Lv.{character['aside_level']}** / {economy.MAX_ASIDE_LEVEL}"
+        ),
+        inline=True,
+    )
+    embed.set_footer(text="서버 매니저 · 재화 무한" if unlimited else "트릭컬 봇")
+    return embed
+
+
+def profile_embed(
+    profile: dict[str, Any], title: str = "프로필", unlimited: bool = False
+) -> discord.Embed:
+    user = profile["user"]
+    character = profile["character"]
+    embed = wallet_embed(user, character, title=title, unlimited=unlimited)
+    others = [c for c in profile["characters"] if c["id"] != character["id"]]
+    if others:
         embed.add_field(
-            name=f"#{item['id']} {item['name']}",
-            value=f"{item['description']}\n가격 **{price}** · 지급 {reward}",
+            name="보유 캐릭터",
+            value="\n".join(
+                f"`{c['id']}` {c['name']} · Lv.{c['level']} · {star_text(c['star'])}"
+                for c in others[:5]
+            ),
             inline=False,
         )
-    if not items:
+    return embed
+
+
+def history_embed(entries: list[dict[str, Any]]) -> discord.Embed:
+    embed = discord.Embed(title="거래 내역", colour=0x8AC6D1)
+    if not entries:
+        embed.description = "아직 거래 내역이 없어요."
+        return embed
+    lines = []
+    for entry in entries:
+        label = KIND_LABELS.get(entry["kind"], entry["kind"])
+        unit = economy.CURRENCY_NAMES.get(entry["currency"], entry["currency"])
+        sign = "+" if entry["amount"] > 0 else ""
+        suffix = f" · {entry['detail']}" if entry["detail"] else ""
+        lines.append(f"`{label}` {sign}{format_number(entry['amount'])} {unit}{suffix}")
+    embed.description = "\n".join(lines)
+    return embed
+
+
+def item_effect_text(item: dict[str, Any]) -> str:
+    if item["reward_kind"] == "xp":
+        return f"경험치 {format_number(item['reward_amount'])}"
+    return (
+        f"{economy.CURRENCY_NAMES[item['reward_currency']]} "
+        f"{format_number(item['reward_amount'])}"
+    )
+
+
+def item_condition_text(item: dict[str, Any]) -> str:
+    parts = []
+    if item["stock"] is not None:
+        parts.append(f"재고 {item['stock']}")
+    if item["per_user_limit"] is not None:
+        parts.append(f"1인 {item['per_user_limit']}회")
+    if item["available_until"]:
+        parts.append(f"~<t:{int(item['available_until'])}:R>")
+    return " · ".join(parts)
+
+
+def shop_embed(items: list[dict[str, Any]]) -> discord.Embed:
+    embed = discord.Embed(
+        title="상점", colour=0x8AC6D1, description="`/구매`로 사고 `/사용`으로 써요."
+    )
+    now = int(time.time())
+    for item in items:
+        if item["available_until"] and item["available_until"] < now:
+            continue
+        price = (
+            f"{economy.CURRENCY_NAMES[item['price_currency']]} "
+            f"{format_number(item['price_amount'])}"
+        )
+        value = f"{item['description']}\n가격 **{price}** · 효과 {item_effect_text(item)}"
+        condition = item_condition_text(item)
+        if condition:
+            value += f"\n{condition}"
+        if item["stock"] is not None and item["stock"] <= 0:
+            value += "\n-# 품절"
+        embed.add_field(name=f"#{item['id']} {item['name']}", value=value, inline=False)
+    if not embed.fields:
         embed.description = "지금은 판매 중인 아이템이 없어요."
+    return embed
+
+
+def inventory_embed(items: list[dict[str, Any]]) -> discord.Embed:
+    embed = discord.Embed(title="인벤토리", colour=0xF7A8B8)
+    if not items:
+        embed.description = "보유한 아이템이 없어요. `/상점`에서 구매해 보세요."
+        return embed
+    for item in items:
+        embed.add_field(
+            name=f"{item['name']} ×{item['quantity']}",
+            value=f"효과 {item_effect_text(item)}",
+            inline=True,
+        )
+    embed.set_footer(text="`/사용`으로 아이템을 쓸 수 있어요")
+    return embed
+
+
+def quests_embed(quests: list[dict[str, Any]]) -> discord.Embed:
+    embed = discord.Embed(
+        title="오늘의 퀘스트",
+        colour=0x8AC6D1,
+        description="완료하면 `/퀘스트받기`로 보상을 받아요. 매일 자정(KST)에 초기화됩니다.",
+    )
+    for quest in quests:
+        filled = min(quest["progress"], quest["goal"])
+        bar = "▰" * filled + "▱" * max(quest["goal"] - filled, 0)
+        status = "✅ 완료" if quest["claimed"] else f"{bar} `{filled}/{quest['goal']}`"
+        embed.add_field(
+            name=quest["title"],
+            value=f"{status}\n보상 {reward_text(quest['rewards'])}",
+            inline=False,
+        )
+    return embed
+
+
+def ranking_embed(rows: list[dict[str, Any]], title: str = "랭킹") -> discord.Embed:
+    embed = discord.Embed(title=title, colour=0xFFD166)
+    if not rows:
+        embed.description = "아직 기록이 없어요."
+        return embed
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    lines = []
+    for index, row in enumerate(rows, start=1):
+        prefix = medals.get(index, f"`{index}`")
+        lines.append(
+            f"{prefix} <@{row['user_id']}> · **{row['name']}** "
+            f"Lv.{row['level']} {star_text(row['star'])}"
+        )
+    embed.description = "\n".join(lines)
+    return embed
+
+
+def season_embed(season: dict[str, Any], top: list[dict[str, Any]]) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"시즌 {season['number']}",
+        colour=0x9B5DE5,
+        description=f"시즌 길이 {economy.SEASON_LENGTH_DAYS}일 · `/랭킹`에서 전체 순위를 봐요.",
+    )
+    embed.add_field(
+        name="시즌 보상",
+        value="\n".join(
+            f"{rank}위 {reward_text(rewards)}" for rank, rewards in economy.SEASON_REWARDS.items()
+        ),
+        inline=False,
+    )
+    if top:
+        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+        embed.add_field(
+            name="현재 순위",
+            value="\n".join(
+                f"{medals.get(index, index)} <@{row['user_id']}> Lv.{row['level']}"
+                for index, row in enumerate(top, start=1)
+            ),
+            inline=False,
+        )
+    return embed
+
+
+def audit_embed(rows: list[dict[str, Any]]) -> discord.Embed:
+    embed = discord.Embed(title="감사 로그", colour=0x6C757D)
+    if not rows:
+        embed.description = "기록이 없어요."
+        return embed
+    embed.description = "\n".join(
+        f"`{row['action']}` <@{row['actor_id']}>"
+        + (f" → <@{row['target_id']}>" if row["target_id"] else "")
+        + f" · {row['detail']}"
+        for row in rows
+    )
     return embed
