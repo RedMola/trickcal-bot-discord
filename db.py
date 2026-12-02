@@ -1026,6 +1026,16 @@ class Database:
     async def leaderboard(self, limit: int = 10) -> list[dict[str, Any]]:
         return await self._run(self._leaderboard_sync, limit)
 
+    async def active_characters(self) -> list[dict[str, Any]]:
+        return await self._run(self._active_characters_sync)
+
+    def _active_characters_sync(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT u.user_id, c.name, c.star FROM users u "
+            "JOIN characters c ON c.id = u.active_character_id"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     async def close_season(self, actor_id: int) -> dict[str, Any]:
         return await self._run(self._close_season_sync, actor_id)
 

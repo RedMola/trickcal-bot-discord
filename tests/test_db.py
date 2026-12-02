@@ -199,6 +199,18 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.db.current_season())["number"], 2)
         self.assertEqual(len(await self.db.leaderboard(10)), 2)
 
+    async def test_active_characters_reports_star(self) -> None:
+        await self.db.add_currency(1, "gold", 10**6)
+        await self.db.add_currency(1, "crayon", 10**4)
+        await self.db.add_xp(1, 10**6)
+        await self.db.add_xp(2, 10)
+        rows = {row["user_id"]: row for row in await self.db.active_characters()}
+        self.assertEqual(rows[1]["star"], 1)
+        self.assertEqual(rows[2]["star"], 1)
+        await self.db.breakthrough(1)
+        rows = {row["user_id"]: row for row in await self.db.active_characters()}
+        self.assertEqual(rows[1]["star"], 2)
+
     async def test_guild_settings_round_trip(self) -> None:
         empty = await self.db.get_guild_settings(777)
         self.assertIsNone(empty["xp_cooldown"])

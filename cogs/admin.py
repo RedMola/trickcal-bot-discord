@@ -11,6 +11,7 @@ from discord.ext import commands
 
 import access
 import i18n
+import roles
 import ui
 from config import settings
 from db import UnknownItem
@@ -190,6 +191,38 @@ class AdminCog(commands.Cog, name="운영"):
             inline=True,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(
+        name=i18n.command_name("role-sync", "역할동기화"),
+        description=i18n.description(
+            "[Admin] Give star roles to existing members.",
+            "[관리자] 활성 캐릭터 성급에 맞춰 멤버들의 역할을 맞춥니다.",
+        ),
+    )
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    async def role_sync(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        rows = await self.bot.db.active_characters()
+        assigned = 0
+        skipped = 0
+        failures: list[str] = []
+        for row in rows:
+            member = interaction.guild.get_member(row["user_id"])
+            if member is None:
+                skipped += 1
+                continue
+            note = await roles.sync_star_role(member, row["star"])
+            if note is None:
+                assigned += 1
+            else:
+                failures.append(f"{member.mention}: {note}")
+        lines = [f"성급 역할 동기화 완료 · **{assigned}명**"]
+        if skipped:
+            lines.append(f"서버에 없는 유저 {skipped}명은 건너뛰었어요.")
+        if failures:
+            lines.append("\n".join(failures[:3]))
+        await interaction.followup.send("\n".join(lines), ephemeral=True)
 
     @app_commands.command(
         name=i18n.command_name("audit", "감사로그"),
