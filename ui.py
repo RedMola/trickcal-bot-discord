@@ -70,6 +70,15 @@ def aside_text(character: dict[str, Any]) -> str:
     return f"어사이드 **Lv.{character['aside_level']}** / {economy.MAX_ASIDE_LEVEL}"
 
 
+def skill_text(character: dict[str, Any]) -> str:
+    """스킬 레벨과 경험치 보너스."""
+    level = character.get("skill_level", 1)
+    return (
+        f"스킬 **Lv.{level}** / {economy.MAX_SKILL_LEVEL}"
+        f" · 경험치 +{economy.skill_bonus_pct(level)}%"
+    )
+
+
 def wallet_embed(
     user: dict[str, Any],
     character: dict[str, Any],
@@ -86,7 +95,7 @@ def wallet_embed(
     embed.add_field(
         name=f"캐릭터 · {character['name']}",
         value=(
-            f"{star_text(character['star'])}\n{aside_text(character)}"
+            f"{star_text(character['star'])}\n{aside_text(character)}\n{skill_text(character)}"
         ),
         inline=True,
     )

@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS characters (
     xp          INTEGER NOT NULL DEFAULT 0,
     star        INTEGER NOT NULL DEFAULT 1,
     aside_level INTEGER NOT NULL DEFAULT 1,
+    skill_level INTEGER NOT NULL DEFAULT 1,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     UNIQUE (user_id, name)
 );
@@ -228,6 +229,10 @@ class AsideLocked(Exception):
         self.required_star = required_star
 
 
+class MaxSkillLevelReached(Exception):
+    """스킬이 이미 최대 레벨일 때."""
+
+
 class GardenFull(Exception):
     """정원 밭이 모두 찼을 때."""
 
@@ -313,6 +318,15 @@ class Database:
                 self.conn.execute(
                     f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
                 )
+
+        # v4 -> v5: 캐릭터 스킬 레벨
+        character_columns = {
+            row["name"] for row in self.conn.execute("PRAGMA table_info(characters)")
+        }
+        if "skill_level" not in character_columns:
+            self.conn.execute(
+                "ALTER TABLE characters ADD COLUMN skill_level INTEGER NOT NULL DEFAULT 1"
+            )
 
         shop_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(shop_items)")}
         for column in ("stock", "per_user_limit", "available_until"):
@@ -640,6 +654,7 @@ class Database:
             raise ValueError("amount must be non-negative")
         self._ensure_user(user_id)
         character = self._ensure_character(user_id)
+        amount = economy.apply_skill_bonus(amount, character["skill_level"])
         progress = economy.apply_xp(
             character["level"], character["xp"], character["star"], amount
         )
@@ -659,6 +674,40 @@ class Database:
             "ON CONFLICT(user_id, day, quest_key) DO UPDATE SET progress = progress + ?",
             (user_id, day, quest_key, amount, amount),
         )
+
+    async def level_up_skill(
+        self, user_id: int, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._run(self._level_up_skill_sync, user_id, unlimited)
+
+    def _level_up_skill_sync(
+        self, user_id: int, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        self._ensure_user(user_id)
+        character = self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            character = self._fetch_character(character["id"])
+            if character["skill_level"] >= economy.MAX_SKILL_LEVEL:
+                raise MaxSkillLevelReached
+            cost = economy.skill_cost(character["skill_level"])
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(
+                    user,
+                    cost,
+                    "skill",
+                    f"skill {character['skill_level']}->{character['skill_level'] + 1}",
+                )
+            self.conn.execute(
+                "UPDATE characters SET skill_level = skill_level + 1 WHERE id = ?",
+                (character["id"],),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_character(character["id"]), self._fetch_user(user_id)
 
     # ------------------------------------------------------------------ 성장 명령
 

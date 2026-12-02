@@ -17,6 +17,7 @@ from db import (
     CharacterLimitReached,
     CharacterNameTaken,
     InsufficientFunds,
+    MaxSkillLevelReached,
     UnknownItem,
 )
 
@@ -46,7 +47,8 @@ class CharacterCog(commands.Cog, name="캐릭터"):
                 name=f"{marker}{character['name']}",
                 value=(
                     f"`#{character['id']}` · Lv.{character['level']} · "
-                    f"{ui.star_text(character['star'])} · {ui.aside_text(character)}"
+                    f"{ui.star_text(character['star'])} · {ui.aside_text(character)}\n"
+                    f"{ui.skill_text(character)}"
                 ),
                 inline=True,
             )
@@ -123,6 +125,57 @@ class CharacterCog(commands.Cog, name="캐릭터"):
             embed.add_field(name="역할 안내", value=note, inline=False)
         await interaction.response.send_message(
             embeds=[embed, ui.wallet_embed(user, character, title="현재 상태", unlimited=unlimited)]
+        )
+
+
+    @app_commands.command(
+        name=i18n.command_name("skill", "스킬"),
+        description=i18n.description(
+            "Upgrade your skill with marshmallows.", "마시멜로로 스킬 레벨을 올립니다."
+        ),
+    )
+    @app_commands.checks.cooldown(2, 5.0, key=lambda i: (i.guild_id, i.user.id))
+    @app_commands.guild_only()
+    async def skill(self, interaction: discord.Interaction) -> None:
+        profile = await self.bot.db.get_profile(interaction.user.id)
+        character = profile["character"]
+        if character["skill_level"] >= economy.MAX_SKILL_LEVEL:
+            await interaction.response.send_message(
+                f"스킬이 이미 최대 레벨(**Lv.{economy.MAX_SKILL_LEVEL}**)이에요.",
+                ephemeral=True,
+            )
+            return
+
+        cost = economy.skill_cost(character["skill_level"])
+        unlimited = access.has_unlimited_currency(interaction.user)
+        try:
+            updated, user = await self.bot.db.level_up_skill(
+                interaction.user.id, unlimited=unlimited
+            )
+        except InsufficientFunds as exc:
+            await interaction.response.send_message(
+                f"마시멜로가 부족해요. 필요: **{cost['marshmallow']:,}** · 보유: **{exc.owned:,}**",
+                ephemeral=True,
+            )
+            return
+        except MaxSkillLevelReached:
+            await interaction.response.send_message("스킬이 이미 최대 레벨이에요.", ephemeral=True)
+            return
+
+        embed = discord.Embed(
+            title=f"스킬 Lv.{updated['skill_level']}",
+            description=f"{interaction.user.mention} 님의 스킬이 강화되었어요.",
+            colour=0xB8A0F7,
+        )
+        embed.add_field(name="사용한 마시멜로", value=f"{cost['marshmallow']:,}", inline=True)
+        embed.add_field(
+            name="경험치 보너스",
+            value=f"+{economy.skill_bonus_pct(updated['skill_level'])}%",
+            inline=True,
+        )
+        embed.set_footer(text="스킬은 채팅 경험치 획득량을 늘려 줍니다")
+        await interaction.response.send_message(
+            embeds=[embed, ui.wallet_embed(user, updated, title="현재 상태", unlimited=unlimited)]
         )
 
 

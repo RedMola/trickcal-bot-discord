@@ -46,5 +46,25 @@ class EconomyRulesTest(unittest.TestCase):
         self.assertEqual(economy.day_key(now=moment), "2026-01-02")
 
 
+class SkillRulesTest(unittest.TestCase):
+    def test_skill_cost(self) -> None:
+        self.assertEqual(economy.skill_cost(1), {"marshmallow": 5})
+        self.assertEqual(economy.skill_cost(9), {"marshmallow": 45})
+        total = sum(economy.skill_cost(level)["marshmallow"] for level in range(1, 10))
+        self.assertEqual(total, 225)
+
+    def test_skill_bonus(self) -> None:
+        self.assertEqual(economy.skill_bonus_pct(1), 0)
+        self.assertEqual(economy.skill_bonus_pct(5), 12)
+        self.assertEqual(economy.skill_bonus_pct(10), 27)
+        self.assertEqual(economy.skill_bonus_pct(99), 27)
+
+    def test_apply_skill_bonus(self) -> None:
+        self.assertEqual(economy.apply_skill_bonus(0, 10), 0)
+        self.assertEqual(economy.apply_skill_bonus(10, 1), 10)
+        self.assertEqual(economy.apply_skill_bonus(10, 10), 12)
+        self.assertEqual(economy.apply_skill_bonus(25, 6), 28)
+
+
 if __name__ == "__main__":
     unittest.main()

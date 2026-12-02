@@ -218,6 +218,31 @@ def dungeon_reward(elapsed_seconds: float, per_tick: int) -> tuple[int, float]:
     return ticks * per_tick, elapsed_seconds - ticks * DUNGEON_TICK_SECONDS
 
 
+# ---------------------------------------------------------------- 스킬
+MAX_SKILL_LEVEL: Final[int] = 10
+SKILL_COST_CURRENCY: Final[str] = "marshmallow"
+SKILL_COST_PER_LEVEL: Final[int] = 5
+SKILL_XP_BONUS_PCT: Final[int] = 3
+
+
+def skill_cost(skill_level: int) -> dict[str, int]:
+    """다음 스킬 레벨까지 필요한 재화(마시멜로)."""
+    level = max(1, min(skill_level, MAX_SKILL_LEVEL))
+    return {SKILL_COST_CURRENCY: SKILL_COST_PER_LEVEL * level}
+
+
+def skill_bonus_pct(skill_level: int) -> int:
+    """스킬 레벨로 얻는 경험치 보너스(%). 1레벨은 0%."""
+    return max(0, min(skill_level, MAX_SKILL_LEVEL) - 1) * SKILL_XP_BONUS_PCT
+
+
+def apply_skill_bonus(amount: int, skill_level: int) -> int:
+    """경험치에 스킬 보너스를 적용한 값."""
+    if amount <= 0:
+        return 0
+    return amount * (100 + skill_bonus_pct(skill_level)) // 100
+
+
 # ---------------------------------------------------------------- 캬롯의 정원
 @dataclass(frozen=True)
 class Crop:

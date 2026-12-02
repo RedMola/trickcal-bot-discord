@@ -12,6 +12,7 @@ from db import (
     Database,
     GardenFull,
     InsufficientFunds,
+    MaxSkillLevelReached,
     InvalidTransfer,
     QuestAlreadyClaimed,
     QuestNotCompleted,
@@ -259,6 +260,27 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user["apostle"], 3)
         user = await self.db.add_currency(1, "marshmallow", 2, detail="test")
         self.assertEqual(user["marshmallow"], 2)
+
+    async def test_skill_level_up(self) -> None:
+        await self.db.add_currency(1, "marshmallow", 20)
+        character, user = await self.db.level_up_skill(1)
+        self.assertEqual(character["skill_level"], 2)
+        self.assertEqual(user["marshmallow"], 15)
+
+        with self.assertRaises(InsufficientFunds):
+            await self.db.level_up_skill(2)
+
+    async def test_skill_max_level(self) -> None:
+        await self.db.get_profile(1)
+        self.db.conn.execute("UPDATE characters SET skill_level = 10 WHERE user_id = 1")
+        with self.assertRaises(MaxSkillLevelReached):
+            await self.db.level_up_skill(1)
+
+    async def test_skill_bonus_applies_to_xp(self) -> None:
+        await self.db.get_profile(1)
+        self.db.conn.execute("UPDATE characters SET skill_level = 10 WHERE user_id = 1")
+        await self.db.add_xp(1, 10)
+        self.assertEqual((await self.db.get_profile(1))["character"]["xp"], 12)
 
     async def test_garden_plant_and_harvest(self) -> None:
         await self.db.get_user(1)
