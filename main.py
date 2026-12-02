@@ -53,6 +53,11 @@ class TrickcalBot(commands.Bot):
             self.tree.copy_global_to(guild=guild)
             synced = await self.tree.sync(guild=guild)
             log.info("길드 %s 슬래시 명령 %d개 동기화", settings.guild_id, len(synced))
+            # 이전에 전역으로 동기화된 명령이 길드 명령과 중복되어 보이는 것을 막기 위해
+            # 전역 명령을 정리한다 (단일 길드 개발 모드).
+            self.tree.clear_commands(guild=None)
+            await self.tree.sync()
+            log.info("전역 슬래시 명령 정리 완료")
         else:
             synced = await self.tree.sync()
             log.info("전역 슬래시 명령 %d개 동기화 (반영까지 최대 1시간)", len(synced))

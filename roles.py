@@ -159,6 +159,8 @@ async def sync_star_role(
     if db is not None and isinstance(member, discord.Member):
         mappings = await db.get_guild_role_mappings(member.guild.id)
         role_id = mappings.get(("star", str(star)))
+        if role_id is None:
+            role_id = mappings.get(("star", star_role_name(star)))
     return await _sync_role(
         member, star_role_name(star), STAR_ROLE_COLOURS[star], ROLE_NAMES, role_id=role_id
     )

@@ -1857,7 +1857,7 @@ class Database:
 
     def _ensure_guild_settings(self, guild_id: int) -> None:
         self.conn.execute(
-            "INSERT INTO guild_settings (guild_id) VALUES (?) ON CONFLICT(guild_id) DO NOTHING",
+            "INSERT OR IGNORE INTO guild_settings (guild_id) VALUES (?)",
             (guild_id,),
         )
 
@@ -1880,9 +1880,8 @@ class Database:
         self, guild_id: int, kind: str, key: str, role_id: int
     ) -> None:
         self.conn.execute(
-            "INSERT INTO guild_role_mappings (guild_id, kind, key, role_id) "
-            "VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(guild_id, kind, key) DO UPDATE SET role_id = excluded.role_id",
+            "INSERT OR REPLACE INTO guild_role_mappings (guild_id, kind, key, role_id) "
+            "VALUES (?, ?, ?, ?)",
             (guild_id, kind, key, role_id),
         )
 
