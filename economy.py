@@ -37,6 +37,8 @@ UNLIMITED_TRANSFER_PERMISSION: Final[str] = "administrator"
 # ---------------------------------------------------------------- 성장
 MAX_STAR: Final[int] = 5
 MAX_ASIDE_LEVEL: Final[int] = 10
+# 어사이드는 5성부터 열린다.
+ASIDE_UNLOCK_STAR: Final[int] = 5
 MAX_CHARACTERS: Final[int] = 6
 
 # 성급별 레벨 상한. 5성(None)은 무제한.

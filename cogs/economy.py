@@ -14,6 +14,7 @@ import i18n
 import roles
 import ui
 from db import (
+    AsideLocked,
     AttendanceAlreadyClaimed,
     InsufficientFunds,
     InvalidTransfer,
@@ -227,6 +228,13 @@ class EconomyCog(commands.Cog, name="경제"):
     async def aside(self, interaction: discord.Interaction) -> None:
         profile = await self.bot.db.get_profile(interaction.user.id)
         character = profile["character"]
+        if character["star"] < economy.ASIDE_UNLOCK_STAR:
+            await interaction.response.send_message(
+                f"어사이드는 **{economy.ASIDE_UNLOCK_STAR}성**부터 열려요. "
+                f"`/돌파`로 성급을 올려 주세요. (현재 {ui.star_text(character['star'])})",
+                ephemeral=True,
+            )
+            return
         if character["aside_level"] >= economy.MAX_ASIDE_LEVEL:
             await interaction.response.send_message(
                 f"어사이드가 이미 최대 레벨(**Lv.{economy.MAX_ASIDE_LEVEL}**)이에요.", ephemeral=True
@@ -242,6 +250,11 @@ class EconomyCog(commands.Cog, name="경제"):
         except InsufficientFunds as exc:
             await interaction.response.send_message(
                 f"슈카롱이 부족해요. 필요: **{cost:,}** · 보유: **{exc.owned:,}**", ephemeral=True
+            )
+            return
+        except AsideLocked:
+            await interaction.response.send_message(
+                f"어사이드는 **{economy.ASIDE_UNLOCK_STAR}성**부터 열려요.", ephemeral=True
             )
             return
         except MaxAsideLevelReached:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING
 
 import discord
@@ -25,6 +27,7 @@ log = logging.getLogger("trickcal.admin")
 class AdminCog(commands.Cog, name="운영"):
     def __init__(self, bot: "TrickcalBot") -> None:
         self.bot = bot
+        self._role_sync_running: set[int] = set()
 
     async def item_autocomplete(
         self, interaction: discord.Interaction, current: str
@@ -202,27 +205,62 @@ class AdminCog(commands.Cog, name="운영"):
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def role_sync(self, interaction: discord.Interaction) -> None:
+        guild_id = interaction.guild_id
+        if guild_id in self._role_sync_running:
+            await interaction.response.send_message(
+                "이미 역할 동기화가 진행 중이에요. 끝난 뒤 다시 실행해 주세요.", ephemeral=True
+            )
+            return
+
+        self._role_sync_running.add(guild_id)
         await interaction.response.defer(ephemeral=True)
-        rows = await self.bot.db.active_characters()
-        assigned = 0
-        skipped = 0
-        failures: list[str] = []
-        for row in rows:
-            member = interaction.guild.get_member(row["user_id"])
-            if member is None:
-                skipped += 1
-                continue
-            note = await roles.sync_star_role(member, row["star"])
-            if note is None:
-                assigned += 1
-            else:
-                failures.append(f"{member.mention}: {note}")
-        lines = [f"성급 역할 동기화 완료 · **{assigned}명**"]
-        if skipped:
-            lines.append(f"서버에 없는 유저 {skipped}명은 건너뛰었어요.")
-        if failures:
-            lines.append("\n".join(failures[:3]))
-        await interaction.followup.send("\n".join(lines), ephemeral=True)
+        try:
+            rows = await self.bot.db.active_characters()
+            targets: list[tuple[discord.Member, int]] = []
+            missing = 0
+            for row in rows:
+                member = interaction.guild.get_member(row["user_id"])
+                if member is None or member.bot:
+                    missing += 1
+                    continue
+                targets.append((member, row["star"]))
+
+            started = time.monotonic()
+            done = 0
+            already = 0
+            failures: list[str] = []
+            for member, star in targets:
+                # 이미 맞는 멤버는 요청도 시간도 쓰지 않는다.
+                if not roles.needs_sync([held.name for held in member.roles], star):
+                    already += 1
+                    continue
+                # 요청 제한 보호: 한 번에 처리할 인원과 시간을 제한한다.
+                if done >= roles.SYNC_BATCH_LIMIT:
+                    break
+                if time.monotonic() - started > roles.SYNC_BUDGET_SECONDS:
+                    break
+                note = await roles.sync_star_role(member, star)
+                done += 1
+                if note:
+                    failures.append(f"{member.mention}: {note}")
+                await asyncio.sleep(roles.SYNC_DELAY_SECONDS)
+
+            remaining = len(targets) - done - already
+            lines = [f"성급 역할 동기화 · **{done}명** 변경"]
+            if already:
+                lines.append(f"이미 맞는 멤버 {already}명은 건너뛰었어요.")
+            if missing:
+                lines.append(f"서버에 없는 유저 {missing}명은 건너뛰었어요.")
+            if remaining > 0:
+                lines.append(
+                    f"요청 제한 보호를 위해 **{remaining}명**은 남겨 뒀어요. "
+                    "`/역할동기화`를 한 번 더 실행해 주세요."
+                )
+            if failures:
+                lines.append("실패 예시: " + " / ".join(failures[:3]))
+            await interaction.followup.send("\n".join(lines), ephemeral=True)
+        finally:
+            self._role_sync_running.discard(guild_id)
 
     @app_commands.command(
         name=i18n.command_name("audit", "감사로그"),

@@ -5,6 +5,7 @@ import unittest
 
 import economy
 from db import (
+    AsideLocked,
     AttendanceAlreadyClaimed,
     CharacterLimitReached,
     CharacterNameTaken,
@@ -69,9 +70,19 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InsufficientFunds):
             await self.db.breakthrough(1)
 
-    async def test_aside_levels_cost_shukaron(self) -> None:
+    async def test_aside_locked_below_five_star(self) -> None:
         await self.db.add_currency(1, "shukaron", 50)
+        with self.assertRaises(AsideLocked):
+            await self.db.level_up_aside(1)
+
+    async def test_aside_levels_cost_shukaron_after_five_star(self) -> None:
+        await self.db.add_currency(1, "gold", 10**6)
+        await self.db.add_currency(1, "crayon", 10**5)
+        await self.db.add_currency(1, "shukaron", 50)
+        for _ in range(economy.MAX_STAR - 1):
+            await self.db.breakthrough(1)
         character, user = await self.db.level_up_aside(1)
+        self.assertEqual(character["star"], economy.MAX_STAR)
         self.assertEqual(character["aside_level"], 2)
         self.assertEqual(user["shukaron"], 50 - economy.aside_cost(1))
         await self.db.revoke_currency(1, "shukaron", user["shukaron"], 99, "drain")

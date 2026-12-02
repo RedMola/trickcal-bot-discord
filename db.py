@@ -191,6 +191,14 @@ class MaxAsideLevelReached(Exception):
     """어사이드 최대 레벨일 때."""
 
 
+class AsideLocked(Exception):
+    """보유 성급이 낮아 어사이드를 열 수 없을 때."""
+
+    def __init__(self, required_star: int) -> None:
+        super().__init__(required_star)
+        self.required_star = required_star
+
+
 class InvalidTransfer(Exception):
     """송금할 수 없는 요청일 때."""
 
@@ -656,6 +664,8 @@ class Database:
         self._tx_begin()
         try:
             character = self._fetch_character(character["id"])
+            if character["star"] < economy.ASIDE_UNLOCK_STAR:
+                raise AsideLocked(economy.ASIDE_UNLOCK_STAR)
             if character["aside_level"] >= economy.MAX_ASIDE_LEVEL:
                 raise MaxAsideLevelReached
             cost = economy.aside_cost(character["aside_level"])

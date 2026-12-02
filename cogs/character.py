@@ -46,7 +46,7 @@ class CharacterCog(commands.Cog, name="캐릭터"):
                 name=f"{marker}{character['name']}",
                 value=(
                     f"`#{character['id']}` · Lv.{character['level']} · "
-                    f"{ui.star_text(character['star'])} · 어사이드 Lv.{character['aside_level']}"
+                    f"{ui.star_text(character['star'])} · {ui.aside_text(character)}"
                 ),
                 inline=True,
             )
@@ -72,7 +72,7 @@ class CharacterCog(commands.Cog, name="캐릭터"):
             title=f"활성 캐릭터 · {selected['name']}",
             description=(
                 f"Lv.{selected['level']} · {ui.star_text(selected['star'])} · "
-                f"어사이드 Lv.{selected['aside_level']}"
+                f"{ui.aside_text(selected)}"
             ),
             colour=0x8AC6D1,
         )

@@ -61,6 +61,13 @@ def level_text(character: dict[str, Any]) -> str:
     return text
 
 
+def aside_text(character: dict[str, Any]) -> str:
+    """성급에 따라 어사이드 상태를 다르게 보여 준다."""
+    if character["star"] < economy.ASIDE_UNLOCK_STAR:
+        return f"어사이드 **미해금** · {economy.ASIDE_UNLOCK_STAR}성에서 열려요"
+    return f"어사이드 **Lv.{character['aside_level']}** / {economy.MAX_ASIDE_LEVEL}"
+
+
 def wallet_embed(
     user: dict[str, Any],
     character: dict[str, Any],
@@ -77,8 +84,7 @@ def wallet_embed(
     embed.add_field(
         name=f"캐릭터 · {character['name']}",
         value=(
-            f"{star_text(character['star'])}\n"
-            f"어사이드 **Lv.{character['aside_level']}** / {economy.MAX_ASIDE_LEVEL}"
+            f"{star_text(character['star'])}\n{aside_text(character)}"
         ),
         inline=True,
     )
