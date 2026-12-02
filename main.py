@@ -94,8 +94,19 @@ async def main() -> None:
         )
 
     bot = TrickcalBot(Database(settings.database_path))
-    async with bot:
-        await bot.start(settings.token)
+    try:
+        async with bot:
+            await bot.start(settings.token)
+    except discord.PrivilegedIntentsRequired:
+        raise SystemExit(
+            "MESSAGE CONTENT INTENT 가 꺼져 있어 봇을 시작할 수 없습니다.\n"
+            "Discord Developer Portal → 해당 애플리케이션 → Bot → Privileged Gateway Intents 에서\n"
+            "MESSAGE CONTENT INTENT 를 켠 뒤 다시 실행해 주세요."
+        ) from None
+    except discord.LoginFailure:
+        raise SystemExit(
+            "DISCORD_TOKEN 이 올바르지 않습니다. Developer Portal 에서 새 토큰을 발급해 .env 를 갱신해 주세요."
+        ) from None
 
 
 if __name__ == "__main__":
