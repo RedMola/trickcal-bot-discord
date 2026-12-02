@@ -8,7 +8,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-import access
 import i18n
 import ui
 
@@ -74,7 +73,7 @@ class SocialCog(commands.Cog, name="소셜"):
         )
         embed.add_field(
             name="1. 첫 설정",
-            value="`/캐릭터생성`으로 사도를 만들고 ` /지갑`으로 상태를 확인해요.",
+            value="`/캐릭터생성`으로 사도를 만들고 `/지갑`으로 상태를 확인해요.",
             inline=False,
         )
         embed.add_field(

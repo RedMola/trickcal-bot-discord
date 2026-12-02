@@ -52,6 +52,9 @@ class TrickcalBot(commands.Bot):
     async def _sync_commands(self) -> None:
         if settings.guild_id:
             guild = discord.Object(id=settings.guild_id)
+            # 이전 실행에서 남은 길드 명령을 정리한 뒤 현재 전역 명령만 복사한다.
+            # (명령 이름 변경/삭제 시 디스코드에 옛 명령이 남아 중복처럼 보이는 것을 방지)
+            self.tree.clear_commands(guild=guild)
             self.tree.copy_global_to(guild=guild)
             synced = await self.tree.sync(guild=guild)
             log.info("길드 %s 슬래시 명령 %d개 동기화", settings.guild_id, len(synced))
@@ -104,7 +107,7 @@ class TrickcalBot(commands.Bot):
         if channel is not None:
             try:
                 await channel.send(
-                    "트릭컬 봇이 서버에 찾아왔어요! ` /서버설정 `으로 역할과 기본 설정을 준비해 주세요.\n"
+                    "트릭컬 봇이 서버에 찾아왔어요! `/서버설정`으로 역할과 기본 설정을 준비해 주세요.\n"
                     "캐릭터는 `/캐릭터생성`으로 만들 수 있어요."
                 )
             except discord.HTTPException:
