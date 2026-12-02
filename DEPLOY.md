@@ -1,0 +1,133 @@
+# 배포 가이드
+
+디스코드 봇은 **게이트웨이 WebSocket 연결을 계속 유지**해야 합니다. 노트북 절전, 유휴 시 잠드는 무료 호스팅, 잠깐씩 멈추는 샌드박스에서는 연결이 끊겨 명령 응답이 `10062 Unknown interaction`으로 실패합니다. 그래서 "항상 켜져 있는 호스트"가 필요합니다.
+
+## 1. 준비물
+
+- 봇 토큰 (Discord Developer Portal → Bot → Reset Token)
+- **Message Content Intent** 활성화 (Bot → Privileged Gateway Intents). 꺼져 있으면 봇이 안내 후 종료합니다.
+- 봇 초대 시 필요한 권한: 채널 보기, 메시지 보내기, 임베드 링크, **역할 관리**(성급 역할 부여), 채널 관리(권장)
+
+초대 URL 형식 (`<APP_ID>`만 바꿔서 사용):
+
+```
+https://discord.com/oauth2/authorize?client_id=<APP_ID>&permissions=268454928&scope=bot%20applications.commands
+```
+
+## 2. Docker로 실행 (권장)
+
+```bash
+git clone https://github.com/RedMola/trickcal-bot-discord.git
+cd trickcal-bot-discord
+cp .env.example .env
+vi .env                # DISCORD_TOKEN, GUILD_ID 입력
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+정상 기동 로그:
+
+```
+INFO trickcal: 길드 <GUILD_ID> 슬래시 명령 31개 동기화
+INFO trickcal: <봇이름> 로그인 완료
+```
+
+`docker-compose.yml`에 `restart: unless-stopped`, `./data:/app/data` 볼륨, 헬스체크가 이미 들어 있어 서버 재부팅 후에도 자동으로 다시 뜹니다.
+
+## 3. `.env` 주요 값
+
+| 키 | 필수 | 설명 |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | ✅ | 봇 토큰. 절대 커밋 금지 (`.env`는 gitignore 대상) |
+| `GUILD_ID` | 권장 | 설정하면 그 서버에 **즉시** 슬래시 명령 동기화. 비우면 전역 동기화(최대 1시간) |
+| `DATABASE_PATH` | | SQLite 경로. Docker에서는 `/app/data/trickcal.db` |
+| `BACKUP_DIR` | | 백업 저장 경로. Docker에서는 `/app/data/backups` |
+| `BACKUP_KEEP` | | 보관할 백업 개수 (기본 7) |
+| `XP_MIN` / `XP_MAX` / `XP_COOLDOWN_SECONDS` | | 채팅 경험치 범위·쿨다운 |
+| `LEVELUP_ANNOUNCE` | | 레벨업 알림 기본값 (`/설정`으로 서버별 덮어쓰기) |
+| `LOG_LEVEL` | | `INFO` 기본 |
+
+## 4. Docker 없이 (systemd)
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env && vi .env
+```
+
+`/etc/systemd/system/trickcal-bot.service`:
+
+```ini
+[Unit]
+Description=Trickcal Discord bot
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/trickcal
+ExecStart=/opt/trickcal/.venv/bin/python main.py
+Restart=always
+RestartSec=5
+User=trickcal
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now trickcal-bot
+journalctl -u trickcal-bot -f
+```
+
+## 5. 기존 데이터 옮기기
+
+`data/trickcal.db` 하나면 유저·캐릭터·재화·던전 설정이 모두 넘어갑니다.
+
+```bash
+# 정지 상태에서 복사하는 게 가장 안전
+docker compose stop bot
+cp -a data/trickcal.db data/trickcal.db-wal data/trickcal.db-shm /경로/trickcal-bot-discord/data/
+docker compose start bot
+```
+
+봇을 멈추기 어렵다면 일관성 있는 스냅샷을 만든 뒤 옮깁니다.
+
+```bash
+DATABASE_PATH=data/trickcal.db BACKUP_DIR=data/backups python scripts/backup.py
+```
+
+## 6. 업데이트
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+스키마 변경은 기동 시 자동 마이그레이션됩니다(현재 v3). 되돌릴 일에 대비해 업데이트 전에 `/백업` 또는 `scripts/backup.py`로 백업하세요.
+
+## 7. 백업과 복원
+
+- 수동: 디스코드에서 관리자 `/백업` → `BACKUP_DIR`에 파일 생성, 관리자 로그에 `backup` 기록
+- 자동: 호스트 크론에 `0 4 * * * cd /opt/trickcal && .venv/bin/python scripts/backup.py` (기본 7개 보관)
+- 복원: 봇 정지 → 백업 파일을 `DATABASE_PATH`로 복사 → `-wal`/`-shm` 삭제 → 기동
+
+## 8. 호스팅 선택
+
+| 선택지 | 비고 |
+| --- | --- |
+| 집 PC / NAS (Docker) | 무료. PC가 켜져 있을 때만 동작, 재부팅 후 자동 재시작 |
+| Oracle Cloud 무료 ARM VM | 무료 24/7. 디스코드 봇 용도로 가장 무난 |
+| 소형 VPS (Hetzner 등) | 월 수천 원, 안정적 |
+| Render/Railway 무료 티어 | ⚠️ 유휴 시 슬립 → 게이트웨이 봇에 부적합. 유료 + 영구 볼륨 필요 |
+| 클라우드 개발 샌드박스 | ⚠️ 채팅이 없으면 프로세스가 멈춤 → 상시 운영 불가 |
+
+## 9. 트러블슈팅
+
+| 증상 | 원인 / 해결 |
+| --- | --- |
+| `10062 Unknown interaction` | 3초 안에 응답하지 못함. 프로세스 정지·절전·재연결 지연이 원인 → 상시 호스트로 옮기고 `restart: unless-stopped` 확인 |
+| 명령이 목록에 안 보임 | `GUILD_ID` 미설정 시 전역 동기화로 최대 1시간. 디스코드 `Ctrl+R`로 새로고침 |
+| 기동 직후 종료 + Intent 안내 | Developer Portal에서 Message Content Intent 활성화 |
+| `database is locked` | 같은 DB 파일에 두 프로세스가 접근. 컨테이너/로컬 중 하나만 실행 |
+| 성급 역할이 안 붙음 | 봇 역할이 대상 역할보다 위에 있어야 하고 `Manage Roles` 권한 필요. `/역할동기화`로 재시도 |
+| 음성 채널 보상이 안 들어옴 | `/던전설정`으로 채널이 등록됐는지 확인. 체류 보상은 10분 단위로 지급 |
