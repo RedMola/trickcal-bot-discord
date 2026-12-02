@@ -321,8 +321,23 @@ class Database:
 
     def _connect_sync(self) -> None:
         if self._path != ":memory:":
-            Path(self._path).expanduser().parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self._path, isolation_level=None, check_same_thread=False)
+            db_path = Path(self._path).expanduser()
+            try:
+                db_path.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"DB 디렉터리를 만들 수 없습니다: {db_path.parent} ({exc})"
+                ) from exc
+            try:
+                conn = sqlite3.connect(self._path, isolation_level=None, check_same_thread=False)
+            except sqlite3.OperationalError as exc:
+                raise RuntimeError(
+                    "DB 파일을 열 수 없습니다. 경로/권한을 확인하세요: "
+                    f"{db_path} ({exc}). Docker 라면 호스트 ./data 디렉터리가 "
+                    "컨테이너 사용자에게 쓰기 가능해야 합니다 (chown -R 10001:10001 ./data)."
+                ) from exc
+        else:
+            conn = sqlite3.connect(self._path, isolation_level=None, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
@@ -383,9 +398,15 @@ class Database:
             if column not in character_columns:
                 self.conn.execute(f"ALTER TABLE characters ADD COLUMN {column} {ddl}")
 
-        # v10 -> v11: 쓰지 않는 customized 컬럼 정리
+        # v10 -> v11: 쓰지 않는 customized 컬럼 정리.
+        # 구버전 SQLite(3.35 미만, 예: 라즈베리파이 OS 구버전)는 DROP COLUMN 을
+        # 지원하지 않으므로 실패해도 기동이 막히지 않도록 무시한다. 컬럼이 남아도
+        # 코드에서는 참조하지 않는다.
         if "customized" in character_columns:
-            self.conn.execute("ALTER TABLE characters DROP COLUMN customized")
+            try:
+                self.conn.execute("ALTER TABLE characters DROP COLUMN customized")
+            except sqlite3.Error:
+                pass
 
         # v6 -> v7: 호감도를 캐릭터에서 유저로 옮긴다.
         if "affinity" not in user_columns:

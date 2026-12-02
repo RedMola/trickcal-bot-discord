@@ -45,7 +45,7 @@ def _bool_env(name: str, default: bool) -> bool:
 _load_dotenv(Path(__file__).with_name(".env"))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class Settings:
     token: str = os.getenv("DISCORD_TOKEN", "").strip()
     database_path: str = os.getenv("DATABASE_PATH", "data/trickcal.db").strip() or "data/trickcal.db"
