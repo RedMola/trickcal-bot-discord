@@ -181,3 +181,17 @@ SQLite는 WAL 모드로 계속 쓰기를 하므로 SD카드가 마모되면 DB�
 | `unable to open database file` | DB 경로 디렉터리에 쓰기 권한이 없음. Docker 바인드 마운트(`./data`)는 호스트 소유권을 그대로 가져오므로 `chown -R 10001:10001 ./data` (또는 컨테이너를 root로 실행). Pi에서 `./data`가 root 소유로 만들어진 경우에 자주 발생 |
 | 성급 역할이 안 붙음 | 봇 역할이 대상 역할보다 위에 있어야 하고 `Manage Roles` 권한 필요. `/역할동기화`로 재시도 |
 | 음성 채널 보상이 안 들어옴 | `/던전설정`으로 채널이 등록됐는지 확인. 체류 보상은 10분 단위로 지급 |
+
+## 업데이트 (라즈베리파이)
+
+한 명령으로 최신 코드를 받아 다시 빌드·재시작합니다.
+
+```bash
+bash scripts/update.sh
+```
+
+또는 한 줄로:
+
+```bash
+cd ~/trickcal-bot-discord && git pull --ff-only && docker compose down && docker compose build --no-cache && docker compose up -d
+```
