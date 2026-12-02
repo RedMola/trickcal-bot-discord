@@ -237,10 +237,10 @@ GARDEN_SLOTS: Final[int] = 4
 GARDEN_LUCKY_MULTIPLIER: Final[int] = 2
 
 GARDEN_CROPS: Final[tuple[Crop, ...]] = (
-    Crop("moka", "모카롱 새싹", 300, 30 * 60, "macaron", 60, 0.10, "\U0001F331"),
-    Crop("crayon", "크레용 꽃", 500, 120 * 60, "crayon", 60, 0.10, "\U0001F337"),
-    Crop("gold", "황금 열매", 800, 240 * 60, "gold", 1500, 0.08, "\U0001F33B"),
-    Crop("marshmallow", "마시멜로 솜", 900, 480 * 60, "marshmallow", 60, 0.10, "\U0001F361"),
+    Crop("moka", "모카롱 새싹", 300, 30 * 60, "macaron", 56, 0.10, "\U0001F331"),
+    Crop("crayon", "크레용 꽃", 500, 120 * 60, "crayon", 52, 0.10, "\U0001F337"),
+    Crop("gold", "황금 열매", 800, 240 * 60, "gold", 1100, 0.08, "\U0001F33B"),
+    Crop("marshmallow", "마시멜로 솜", 900, 480 * 60, "marshmallow", 30, 0.10, "\U0001F361"),
 )
 GARDEN_BY_KEY: Final[dict[str, Crop]] = {crop.key: crop for crop in GARDEN_CROPS}
 

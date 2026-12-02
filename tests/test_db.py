@@ -264,7 +264,10 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         await self.db.get_user(1)
         plot = await self.db.plant_crop(1, "moka")
         self.assertEqual(plot["slot"], 1)
-        self.assertEqual((await self.db.get_user(1))["gold"], economy.STARTING_BALANCE["gold"] - 300)
+        moka = economy.GARDEN_BY_KEY["moka"]
+        self.assertEqual(
+            (await self.db.get_user(1))["gold"], economy.STARTING_BALANCE["gold"] - moka.seed_cost
+        )
 
         self.assertEqual(await self.db.harvest_garden(1), [])
 
@@ -274,9 +277,9 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         harvested = await self.db.harvest_garden(1, rng=lambda: 0.99)
         self.assertEqual(len(harvested), 1)
         self.assertEqual(harvested[0]["currency"], "macaron")
-        self.assertEqual(harvested[0]["amount"], 60)
+        self.assertEqual(harvested[0]["amount"], moka.yield_amount)
         self.assertFalse(harvested[0]["lucky"])
-        self.assertEqual((await self.db.get_user(1))["macaron"], 60)
+        self.assertEqual((await self.db.get_user(1))["macaron"], moka.yield_amount)
         self.assertEqual(await self.db.garden_plots(1), [])
 
     async def test_garden_lucky_harvest(self) -> None:
@@ -287,7 +290,10 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         )
         harvested = await self.db.harvest_garden(1, rng=lambda: 0.0)
         self.assertTrue(harvested[0]["lucky"])
-        self.assertEqual(harvested[0]["amount"], 120)
+        self.assertEqual(
+            harvested[0]["amount"],
+            economy.GARDEN_BY_KEY["crayon"].yield_amount * economy.GARDEN_LUCKY_MULTIPLIER,
+        )
 
     async def test_garden_slots_and_funds(self) -> None:
         await self.db.add_currency(1, "gold", 5000)
