@@ -111,7 +111,56 @@ docker compose up -d --build
 - 자동: 호스트 크론에 `0 4 * * * cd /opt/trickcal && .venv/bin/python scripts/backup.py` (기본 7개 보관)
 - 복원: 봇 정지 → 백업 파일을 `DATABASE_PATH`로 복사 → `-wal`/`-shm` 삭제 → 기동
 
-## 8. 호스팅 선택
+## 8. 라즈베리 파이 4
+
+봇은 CPU를 거의 쓰지 않아 Pi 4로 충분합니다. **64비트 Raspberry Pi OS (Bookworm)** 기준입니다.
+
+### Docker (권장)
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+sudo systemctl enable --now docker
+sudo usermod -aG docker $USER      # 재로그인해야 적용
+git clone https://github.com/RedMola/trickcal-bot-discord.git
+cd trickcal-bot-discord
+cp .env.example .env && nano .env   # DISCORD_TOKEN, GUILD_ID
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+- 첫 빌드는 Pi에서 5~10분 걸립니다(aarch64 휠을 받아 빌드).
+- 1GB 모델은 빌드 중 OOM이 날 수 있습니다: `sudo dphys-swapfile setup && sudo dphys-swapfile swapon` 으로 스왑 확보.
+- 부팅 후 자동 복구는 `systemctl enable docker` + compose의 `restart: unless-stopped` 조합으로 처리됩니다.
+
+### 네이티브 (Docker 없이)
+
+Bookworm 기본 파이썬은 3.11이고, 이 저장소는 3.11/3.12 모두 CI에서 검증합니다.
+
+```bash
+sudo apt install -y git python3-venv
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env && nano .env
+.venv/bin/python main.py            # 먼저 직접 실행해 로그 확인
+```
+
+상시 실행은 4번 항목의 systemd 유닛을 그대로 쓰면 됩니다
+(`ExecStart=/home/pi/trickcal-bot-discord/.venv/bin/python main.py`, `WorkingDirectory`도 동일 경로).
+
+### SD카드 수명
+
+SQLite는 WAL 모드로 계속 쓰기를 하므로 SD카드가 마모되면 DB도 함께 사라집니다.
+
+- USB SSD/HDD를 `/mnt/ssd`에 마운트하고 compose 볼륨을 `- /mnt/ssd/trickcal-data:/app/data` 로 변경
+- 또는 `sudo apt install log2ram` 으로 로그 쓰기 완화
+- 매일 백업: `0 4 * * * cd ~/trickcal-bot-discord && .venv/bin/python scripts/backup.py`
+  (Docker라면 `0 4 * * * cd ~/trickcal-bot-discord && docker compose exec -T bot python scripts/backup.py`)
+
+### 네트워크
+
+인바운드 포트를 열 필요가 없습니다(디스코드로 나가는 연결만 사용). SSH만 열어두면 됩니다.
+
+## 9. 호스팅 선택
 
 | 선택지 | 비고 |
 | --- | --- |
@@ -121,7 +170,7 @@ docker compose up -d --build
 | Render/Railway 무료 티어 | ⚠️ 유휴 시 슬립 → 게이트웨이 봇에 부적합. 유료 + 영구 볼륨 필요 |
 | 클라우드 개발 샌드박스 | ⚠️ 채팅이 없으면 프로세스가 멈춤 → 상시 운영 불가 |
 
-## 9. 트러블슈팅
+## 10. 트러블슈팅
 
 | 증상 | 원인 / 해결 |
 | --- | --- |
