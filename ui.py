@@ -537,3 +537,66 @@ def board_gate_embed(
         ),
         colour=0x9B8CFF,
     )
+
+
+def board_ranking_embed(
+    rows: list[dict[str, Any]], me: dict[str, Any] | None = None, title: str = "보드 랭킹"
+) -> discord.Embed:
+    """보드 전투력 순위."""
+    embed = discord.Embed(
+        title=title,
+        description="대표 사도의 보드 전투력 순위예요.",
+        colour=0x9B8CFF,
+    )
+    if not rows:
+        embed.add_field(name="순위", value="아직 보드를 칠한 사도가 없어요.", inline=False)
+        return embed
+    medals = {1: "\U0001F947", 2: "\U0001F948", 3: "\U0001F949"}
+    lines = []
+    for index, row in enumerate(rows, start=1):
+        prefix = medals.get(index, f"`{index}`")
+        lines.append(
+            f"{prefix} <@{row['user_id']}> · **{row['name']}** · "
+            f"전투력 **{format_number(row['power'])}** · {row['gate']}관문 {row['painted']}칸"
+        )
+    embed.add_field(name="순위", value="\n".join(lines), inline=False)
+    if me is not None:
+        if me.get("rank"):
+            footer = f"내 순위 {me['rank']}/{me['total']} · 전투력 {format_number(me.get('power', 0))}"
+        else:
+            footer = "아직 순위에 없어요 · `/보드칠하기`로 칸을 칠해 보세요"
+        embed.set_footer(text=footer)
+    return embed
+
+
+def board_ranking_embed(
+    rows: list[dict[str, Any]], me: dict[str, Any] | None = None, title: str = "보드 랭킹"
+) -> discord.Embed:
+    """보드 전투력 순위."""
+    embed = discord.Embed(
+        title=title,
+        description="대표 사도의 보드 전투력 순위예요.",
+        colour=0x9B8CFF,
+    )
+    if not rows:
+        embed.add_field(name="순위", value="아직 보드를 칠한 사도가 없어요.", inline=False)
+        return embed
+    medals = {1: "\U0001F947", 2: "\U0001F948", 3: "\U0001F949"}
+    lines = []
+    for index, row in enumerate(rows, start=1):
+        prefix = medals.get(index, f"`{index}`")
+        lines.append(
+            f"{prefix} <@{row['user_id']}> · **{row['name']}** · "
+            f"전투력 **{format_number(row['power'])}** · {row['gate']}관문 {row['painted']}칸"
+        )
+    embed.add_field(name="순위", value="\n".join(lines), inline=False)
+    if me is not None:
+        if me.get("rank"):
+            footer = (
+                f"내 순위 {me['rank']}/{me['total']} · "
+                f"전투력 {format_number(me.get('power', 0))}"
+            )
+        else:
+            footer = "아직 순위에 없어요 · `/보드칠하기`로 칸을 칠해 보세요"
+        embed.set_footer(text=footer)
+    return embed
