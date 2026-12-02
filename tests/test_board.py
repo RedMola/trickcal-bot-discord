@@ -142,6 +142,9 @@ class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
         outsider = await self.db.board_rank(99)
         self.assertIsNone(outsider["rank"])
         self.assertEqual((await self.db.board_ranking(1))[0]["user_id"], 1)
+        profile = await self.db.get_profile(2)
+        self.assertEqual(profile["board_rank"]["rank"], 2)
+        self.assertEqual((await self.db.get_profile(99))["board_rank"]["rank"], None)
 
     async def test_shared_grades_apply_to_other_characters(self) -> None:
         for _ in range(5):

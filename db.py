@@ -585,6 +585,7 @@ class Database:
             "characters": characters,
             "power": power,
             "bonus_pct": economy.board_bonus_pct(power),
+            "board_rank": self._board_rank_sync(user_id),
         }
 
     def _list_characters_sync(self, user_id: int) -> list[dict[str, Any]]:

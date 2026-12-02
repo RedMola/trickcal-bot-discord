@@ -114,11 +114,18 @@ def profile_embed(
     character = profile["character"]
     embed = wallet_embed(user, character, title=title, unlimited=unlimited)
     power = profile.get("power", 0)
+    rank = profile.get("board_rank") or {}
+    rank_text = (
+        f"보드 랭킹 **{rank['rank']}위** / {rank['total']}명"
+        if rank.get("rank")
+        else "보드 랭킹 아직 순위에 없음"
+    )
     embed.add_field(
         name="사도 보드",
         value=(
             f"전투력 **{format_number(power)}** · "
-            f"던전·정원 보상 +{economy.board_bonus_pct(power)}%"
+            f"던전·정원 보상 +{economy.board_bonus_pct(power)}%\n"
+            f"{rank_text}"
         ),
         inline=False,
     )

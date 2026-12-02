@@ -52,25 +52,6 @@ class BoardCog(commands.Cog, name="보드"):
         )
 
     @app_commands.command(
-        name=i18n.command_name("board-ranking", "보드랭킹"),
-        description=i18n.description(
-            "Show the board power leaderboard.",
-            "서버에서 보드 전투력이 높은 순위를 봅니다.",
-        ),
-    )
-    @app_commands.describe(limit="표시할 인원 (1~25)")
-    async def ranking(
-        self,
-        interaction: discord.Interaction,
-        limit: app_commands.Range[int, 1, 25] = 10,
-    ) -> None:
-        rows = await self.bot.db.board_ranking(limit)
-        me = await self.bot.db.board_rank(interaction.user.id)
-        await interaction.response.send_message(
-            embed=ui.board_ranking_embed(rows, me=me)
-        )
-
-    @app_commands.command(
         name=i18n.command_name("board-paint", "보드칠하기"),
         description=i18n.description(
             "Paint the next board tile with a crayon.",
