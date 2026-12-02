@@ -35,6 +35,8 @@ class TrickcalBot(commands.Bot):
         intents = discord.Intents.default()
         # 채팅 경험치 적립(on_message)에 필요하다.
         intents.message_content = True
+        # 가입/퇴장 인사에 필요하다.
+        intents.members = True
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, help_command=None)
         self.db = db
         self.tree.on_error = self.on_app_command_error
@@ -107,6 +109,68 @@ class TrickcalBot(commands.Bot):
                 )
             except discord.HTTPException:
                 pass
+
+    async def _greeting_channel(self, guild: discord.Guild, channel_id: int | None) -> discord.TextChannel | None:
+        if channel_id:
+            channel = guild.get_channel(channel_id)
+            if isinstance(channel, discord.TextChannel):
+                return channel
+        channel = guild.system_channel
+        if channel is not None and channel.permissions_for(guild.me).send_messages:
+            return channel
+        for candidate in guild.text_channels:
+            if candidate.permissions_for(guild.me).send_messages:
+                return candidate
+        return None
+
+    def _render_greeting(self, template: str | None, default: str, member: discord.Member) -> str:
+        text = template or default
+        text = text.replace("{member}", member.mention)
+        text = text.replace("{user}", member.mention)
+        text = text.replace("{name}", member.display_name)
+        text = text.replace("{guild}", member.guild.name)
+        text = text.replace("{server}", member.guild.name)
+        return text
+
+    async def on_member_join(self, member: discord.Member) -> None:
+        if member.bot:
+            return
+        try:
+            settings = await self.db.get_guild_settings(member.guild.id)
+        except Exception:
+            log.exception("환영 인사 설정 조회 실패: %s", member.guild.id)
+            return
+        channel = await self._greeting_channel(
+            member.guild, settings.get("welcome_channel_id")
+        )
+        if channel is None:
+            return
+        default = "{member}님, {guild}에 오신 것을 환영해요! 🎉"
+        text = self._render_greeting(settings.get("welcome_message"), default, member)
+        try:
+            await channel.send(text)
+        except discord.HTTPException:
+            log.exception("환영 인사 전송 실패: %s", member.guild.id)
+
+    async def on_member_remove(self, member: discord.Member) -> None:
+        if member.bot:
+            return
+        try:
+            settings = await self.db.get_guild_settings(member.guild.id)
+        except Exception:
+            log.exception("퇴장 인사 설정 조회 실패: %s", member.guild.id)
+            return
+        channel = await self._greeting_channel(
+            member.guild, settings.get("leave_channel_id")
+        )
+        if channel is None:
+            return
+        default = "{member}님이 {guild}을 떠났어요. 👋"
+        text = self._render_greeting(settings.get("leave_message"), default, member)
+        try:
+            await channel.send(text)
+        except discord.HTTPException:
+            log.exception("퇴장 인사 전송 실패: %s", member.guild.id)
 
     async def on_ready(self) -> None:
         log.info("%s(%s) 로그인 완료", self.user, getattr(self.user, "id", "?"))

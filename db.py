@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -175,7 +175,11 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     guild_id            INTEGER PRIMARY KEY,
     announce_channel_id INTEGER,
     xp_cooldown         INTEGER,
-    levelup_announce    INTEGER
+    levelup_announce    INTEGER,
+    welcome_channel_id  INTEGER,
+    leave_channel_id    INTEGER,
+    welcome_message     TEXT,
+    leave_message       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS guild_role_mappings (
@@ -405,6 +409,19 @@ class Database:
         ):
             if column not in character_columns:
                 self.conn.execute(f"ALTER TABLE characters ADD COLUMN {column} {ddl}")
+
+        # v11 -> v12: 환영/퇴장 인사 채널·메시지 설정.
+        guild_settings_columns = {
+            row["name"] for row in self.conn.execute("PRAGMA table_info(guild_settings)")
+        }
+        for column, ddl in (
+            ("welcome_channel_id", "INTEGER"),
+            ("leave_channel_id", "INTEGER"),
+            ("welcome_message", "TEXT"),
+            ("leave_message", "TEXT"),
+        ):
+            if column not in guild_settings_columns:
+                self.conn.execute(f"ALTER TABLE guild_settings ADD COLUMN {column} {ddl}")
 
         # v10 -> v11: 쓰지 않는 customized 컬럼 정리.
         # 구버전 SQLite(3.35 미만, 예: 라즈베리파이 OS 구버전)는 DROP COLUMN 을
@@ -1838,11 +1855,21 @@ class Database:
                 "announce_channel_id": None,
                 "xp_cooldown": None,
                 "levelup_announce": None,
+                "welcome_channel_id": None,
+                "leave_channel_id": None,
+                "welcome_message": None,
+                "leave_message": None,
             }
-        return dict(row)
+        result = dict(row)
+        for key in ("welcome_channel_id", "leave_channel_id", "welcome_message", "leave_message"):
+            result.setdefault(key, None)
+        return result
 
     def _update_guild_settings_sync(self, guild_id: int, fields: dict[str, Any]) -> dict[str, Any]:
-        allowed = {"announce_channel_id", "xp_cooldown", "levelup_announce"}
+        allowed = {
+            "announce_channel_id", "xp_cooldown", "levelup_announce",
+            "welcome_channel_id", "leave_channel_id", "welcome_message", "leave_message",
+        }
         updates = {key: value for key, value in fields.items() if key in allowed}
         if not updates:
             return self._get_guild_settings_sync(guild_id)

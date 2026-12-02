@@ -330,5 +330,74 @@ class AdminCog(commands.Cog, name="운영"):
         await interaction.response.send_message(embed=ui.audit_embed(rows), ephemeral=True)
 
 
+    @app_commands.command(
+        name=i18n.command_name("welcome", "환영설정"),
+        description=i18n.description(
+            "[Admin] Configure welcome/leave greeting channels and messages.",
+            "[관리자] 가입/퇴장 인사 채널과 메시지를 설정합니다.",
+        ),
+    )
+    @app_commands.describe(
+        welcome_channel="가입 인사 채널 (비우면 현재 채널)",
+        leave_channel="퇴장 인사 채널 (비우면 현재 채널)",
+        welcome_message="가입 인사 메시지 ({member}, {guild} 사용 가능)",
+        leave_message="퇴장 인사 메시지 ({member}, {guild} 사용 가능)",
+    )
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    async def welcome(
+        self,
+        interaction: discord.Interaction,
+        welcome_channel: discord.TextChannel | None = None,
+        leave_channel: discord.TextChannel | None = None,
+        welcome_message: str | None = None,
+        leave_message: str | None = None,
+    ) -> None:
+        updates: dict[str, object] = {}
+        if welcome_channel is not None:
+            updates["welcome_channel_id"] = welcome_channel.id
+        if leave_channel is not None:
+            updates["leave_channel_id"] = leave_channel.id
+        if welcome_message is not None:
+            updates["welcome_message"] = welcome_message
+        if leave_message is not None:
+            updates["leave_message"] = leave_message
+
+        if updates:
+            current = await self.bot.db.update_guild_settings(
+                interaction.guild_id, **updates
+            )
+            await self.bot.db.record_admin(
+                interaction.user.id, "welcome", interaction.guild_id, str(updates)
+            )
+        else:
+            current = await self.bot.db.get_guild_settings(interaction.guild_id)
+
+        embed = discord.Embed(title="환영/퇴장 인사 설정", colour=0x8AC6D1)
+        wc = current.get("welcome_channel_id")
+        lc = current.get("leave_channel_id")
+        embed.add_field(
+            name="가입 인사 채널",
+            value=f"<#{wc}>" if wc else "미설정 (system 채널)",
+            inline=True,
+        )
+        embed.add_field(
+            name="퇴장 인사 채널",
+            value=f"<#{lc}>" if lc else "미설정 (system 채널)",
+            inline=True,
+        )
+        embed.add_field(
+            name="가입 인사 메시지",
+            value=current.get("welcome_message") or "기본 메시지",
+            inline=False,
+        )
+        embed.add_field(
+            name="퇴장 인사 메시지",
+            value=current.get("leave_message") or "기본 메시지",
+            inline=False,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
 async def setup(bot: "TrickcalBot") -> None:
     await bot.add_cog(AdminCog(bot))
