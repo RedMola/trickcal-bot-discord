@@ -68,10 +68,19 @@ def level_text(character: dict[str, Any]) -> str:
 
 
 def aside_text(character: dict[str, Any]) -> str:
-    """성급에 따라 어사이드 상태를 다르게 보여 준다."""
+    """어사이드 이름과 성급에 따른 해금 상태."""
+    name = (character.get("aside_name") or "").strip()
+    label = f"**{name}** · " if name else ""
     if character["star"] < economy.ASIDE_UNLOCK_STAR:
-        return f"어사이드 **미해금** · {economy.ASIDE_UNLOCK_STAR}성에서 열려요"
-    return f"어사이드 **Lv.{character['aside_level']}** / {economy.MAX_ASIDE_LEVEL}"
+        return f"어사이드 {label}미해금 · {economy.ASIDE_UNLOCK_STAR}성에서 열려요"
+    return f"어사이드 {label}**Lv.{character['aside_level']}** / {economy.MAX_ASIDE_LEVEL}"
+
+
+def traits_text(character: dict[str, Any]) -> str:
+    """역할군과 성격."""
+    role_class = character.get("role_class") or economy.DEFAULT_CLASS
+    personality = character.get("personality") or economy.DEFAULT_PERSONALITY
+    return f"역할군 **{role_class}** · 성격 **{personality}**"
 
 
 def skill_text(character: dict[str, Any]) -> str:
@@ -99,7 +108,8 @@ def wallet_embed(
     embed.add_field(
         name=f"캐릭터 · {character['name']}",
         value=(
-            f"{star_text(character['star'])}\n{aside_text(character)}\n{skill_text(character)}"
+            f"{star_text(character['star'])}\n{aside_text(character)}\n"
+            f"{traits_text(character)}\n{skill_text(character)}"
         ),
         inline=True,
     )

@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS characters (
     star        INTEGER NOT NULL DEFAULT 1,
     aside_level INTEGER NOT NULL DEFAULT 1,
     skill_level INTEGER NOT NULL DEFAULT 1,
+    role_class  TEXT NOT NULL DEFAULT '딜러',
+    aside_name  TEXT NOT NULL DEFAULT '',
+    personality TEXT NOT NULL DEFAULT '밝음',
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     UNIQUE (user_id, name)
 );
@@ -278,12 +281,6 @@ class InvalidTransfer(Exception):
     """송금할 수 없는 요청일 때."""
 
 
-class CharacterLimitReached(Exception):
-    """캐릭터 슬롯이 가득 찼을 때."""
-
-
-class CharacterNameTaken(Exception):
-    """같은 이름의 캐릭터가 이미 있을 때."""
 
 
 class QuestNotCompleted(Exception):
@@ -376,6 +373,19 @@ class Database:
             self.conn.execute(
                 "ALTER TABLE characters ADD COLUMN skill_level INTEGER NOT NULL DEFAULT 1"
             )
+
+        # v9 -> v10: 역할군·어사이드 이름·성격
+        for column, ddl in (
+            ("role_class", "TEXT NOT NULL DEFAULT '딜러'"),
+            ("aside_name", "TEXT NOT NULL DEFAULT ''"),
+            ("personality", "TEXT NOT NULL DEFAULT '밝음'"),
+        ):
+            if column not in character_columns:
+                self.conn.execute(f"ALTER TABLE characters ADD COLUMN {column} {ddl}")
+
+        # v10 -> v11: 쓰지 않는 customized 컬럼 정리
+        if "customized" in character_columns:
+            self.conn.execute("ALTER TABLE characters DROP COLUMN customized")
 
         # v6 -> v7: 호감도를 캐릭터에서 유저로 옮긴다.
         if "affinity" not in user_columns:
@@ -559,12 +569,6 @@ class Database:
     async def list_characters(self, user_id: int) -> list[dict[str, Any]]:
         return await self._run(self._list_characters_sync, user_id)
 
-    async def create_character(
-        self, user_id: int, name: str, unlimited: bool = False
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """새 캐릭터를 만들고 활성 캐릭터로 지정한다."""
-        return await self._run(self._create_character_sync, user_id, name, unlimited)
-
     async def set_active_character(self, user_id: int, character_id: int) -> dict[str, Any]:
         return await self._run(self._set_active_character_sync, user_id, character_id)
 
@@ -598,44 +602,49 @@ class Database:
             )
         ]
 
-    def _create_character_sync(
-        self, user_id: int, name: str, unlimited: bool
+    async def create_character(
+        self,
+        user_id: int,
+        name: str,
+        role_class: str = economy.DEFAULT_CLASS,
+        aside_name: str = "",
+        personality: str = economy.DEFAULT_PERSONALITY,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return await self._run(
+            self._create_character_sync, user_id, name, role_class, aside_name, personality
+        )
+
+    def _create_character_sync(
+        self,
+        user_id: int,
+        name: str,
+        role_class: str,
+        aside_name: str,
+        personality: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """한 사람의 캐릭터(1개)를 정한다. 이미 있으면 그 캐릭터를 다시 설정한다."""
         name = name.strip()
+        aside_name = aside_name.strip()
         if not name or len(name) > 20:
             raise ValueError("캐릭터 이름은 1~20자여야 해요.")
-
-        self._ensure_user(user_id)
-        self._ensure_character(user_id)
-        self._tx_begin()
-        try:
-            count = self.conn.execute(
-                "SELECT COUNT(*) AS c FROM characters WHERE user_id = ?", (user_id,)
-            ).fetchone()["c"]
-            if count >= economy.MAX_CHARACTERS:
-                raise CharacterLimitReached
-            if self.conn.execute(
-                "SELECT 1 FROM characters WHERE user_id = ? AND name = ?", (user_id, name)
-            ).fetchone():
-                raise CharacterNameTaken
-
-            if not unlimited:
-                user = self._fetch_user(user_id)
-                self._spend_in_tx(user, economy.CHARACTER_CREATE_COST, "character_create", name)
-
-            cursor = self.conn.execute(
-                "INSERT INTO characters (user_id, name) VALUES (?, ?)", (user_id, name)
+        if len(aside_name) > 20:
+            raise ValueError("어사이드 이름은 20자까지 정할 수 있어요.")
+        if role_class not in economy.CHARACTER_CLASSES:
+            raise ValueError(
+                "역할군은 " + ", ".join(economy.CHARACTER_CLASSES) + " 중에서 골라 주세요."
             )
-            character_id = cursor.lastrowid
-            self.conn.execute(
-                "UPDATE users SET active_character_id = ? WHERE user_id = ?",
-                (character_id, user_id),
+        if personality not in economy.CHARACTER_PERSONALITIES:
+            raise ValueError(
+                "성격은 " + ", ".join(economy.CHARACTER_PERSONALITIES) + " 중에서 골라 주세요."
             )
-            self._commit()
-        except BaseException:
-            self._rollback()
-            raise
-        return self._fetch_character(character_id), self._fetch_user(user_id)
+
+        character = self._ensure_character(user_id)
+        self.conn.execute(
+            "UPDATE characters SET name = ?, role_class = ?, aside_name = ?, personality = ? "
+            "WHERE id = ?",
+            (name, role_class, aside_name, personality, character["id"]),
+        )
+        return self._fetch_character(character["id"]), self._fetch_user(user_id)
 
     def _set_active_character_sync(self, user_id: int, character_id: int) -> dict[str, Any]:
         self._ensure_user(user_id)

@@ -14,8 +14,6 @@ import i18n
 import roles
 import ui
 from db import (
-    CharacterLimitReached,
-    CharacterNameTaken,
     InsufficientFunds,
     MaxSkillLevelReached,
     UnknownItem,
@@ -48,6 +46,7 @@ class CharacterCog(commands.Cog, name="캐릭터"):
                 value=(
                     f"`#{character['id']}` · Lv.{character['level']} · "
                     f"{ui.star_text(character['star'])} · {ui.aside_text(character)}\n"
+                    f"{ui.traits_text(character)}\n"
                     f"{ui.skill_text(character)}"
                 ),
                 inline=True,
@@ -74,55 +73,66 @@ class CharacterCog(commands.Cog, name="캐릭터"):
             title=f"활성 캐릭터 · {selected['name']}",
             description=(
                 f"Lv.{selected['level']} · {ui.star_text(selected['star'])} · "
-                f"{ui.aside_text(selected)}"
+                f"{ui.aside_text(selected)}\n{ui.traits_text(selected)}"
             ),
             colour=0x8AC6D1,
         )
-        note = await roles.sync_star_role(interaction.user, selected["star"])
-        if note:
-            embed.add_field(name="역할 안내", value=note, inline=False)
+        notes = await roles.sync_character_roles(interaction.user, selected)
+        if notes:
+            embed.add_field(name="역할 안내", value="\n".join(notes), inline=False)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name=i18n.command_name("character-create", "캐릭터생성"),
         description=i18n.description("Create a new character.", "새 캐릭터를 만듭니다."),
     )
-    @app_commands.describe(name="새 캐릭터 이름 (1~20자)")
+    @app_commands.describe(
+        name="새 캐릭터 이름 (1~20자)",
+        role_class="역할군 — 고른 역할군으로 디스코드 역할이 지급돼요",
+        aside_name="어사이드 이름 (최대 20자, 5성에서 해금)",
+        personality="캐릭터 성격",
+    )
+    @app_commands.choices(
+        role_class=[
+            app_commands.Choice(name=f"{key} · {desc}", value=key)
+            for key, desc in economy.CHARACTER_CLASSES.items()
+        ],
+        personality=[
+            app_commands.Choice(name=f"{key} · {desc}", value=key)
+            for key, desc in economy.CHARACTER_PERSONALITIES.items()
+        ],
+    )
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     @app_commands.guild_only()
-    async def character_create(self, interaction: discord.Interaction, name: str) -> None:
-        unlimited = access.has_unlimited_currency(interaction.user)
+    async def character_create(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        role_class: str = economy.DEFAULT_CLASS,
+        aside_name: str = "",
+        personality: str = economy.DEFAULT_PERSONALITY,
+    ) -> None:
         try:
             character, user = await self.bot.db.create_character(
-                interaction.user.id, name, unlimited=unlimited
+                interaction.user.id,
+                name,
+                role_class=role_class,
+                aside_name=aside_name,
+                personality=personality,
             )
-        except CharacterLimitReached:
-            await interaction.response.send_message(
-                f"캐릭터는 최대 **{economy.MAX_CHARACTERS}개**까지 보유할 수 있어요.", ephemeral=True
-            )
-            return
-        except CharacterNameTaken:
-            await interaction.response.send_message("같은 이름의 캐릭터가 이미 있어요.", ephemeral=True)
-            return
-        except InsufficientFunds as exc:
-            await interaction.response.send_message(
-                f"재화가 부족해요. 필요: {ui.cost_text(economy.CHARACTER_CREATE_COST)} · "
-                f"부족한 재화: {economy.CURRENCY_NAMES[exc.currency]} ({exc.owned:,} / {exc.required:,})",
-                ephemeral=True,
-            )
-            return
         except ValueError as error:
             await interaction.response.send_message(str(error), ephemeral=True)
             return
 
+        unlimited = access.has_unlimited_currency(interaction.user)
         embed = discord.Embed(
-            title=f"캐릭터 생성 · {character['name']}",
-            description=f"사용한 재화: {ui.cost_text(economy.CHARACTER_CREATE_COST)}",
+            title=f"캐릭터 설정 · {character['name']}",
+            description=f"{ui.traits_text(character)}\n{ui.aside_text(character)}",
             colour=0xF7A8B8,
         )
-        note = await roles.sync_star_role(interaction.user, character["star"])
-        if note:
-            embed.add_field(name="역할 안내", value=note, inline=False)
+        notes = await roles.sync_character_roles(interaction.user, character)
+        if notes:
+            embed.add_field(name="역할 안내", value="\n".join(notes), inline=False)
         await interaction.response.send_message(
             embeds=[embed, ui.wallet_embed(user, character, title="현재 상태", unlimited=unlimited)]
         )

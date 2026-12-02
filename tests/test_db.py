@@ -7,8 +7,6 @@ import economy
 from db import (
     AsideLocked,
     AttendanceAlreadyClaimed,
-    CharacterLimitReached,
-    CharacterNameTaken,
     Database,
     DishMissing,
     GardenFull,
@@ -167,31 +165,40 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AttendanceAlreadyClaimed):
             await self.db.claim_attendance(1)
 
-    async def test_characters_cost_limit_and_name(self) -> None:
-        await self.db.add_currency(1, "gold", 10**6)
-        await self.db.add_currency(1, "crayon", 10**4)
-        second, user = await self.db.create_character(1, "두번째")
-        self.assertEqual(second["name"], "두번째")
-        self.assertEqual(
-            user["gold"], economy.STARTING_BALANCE["gold"] + 10**6 - economy.CHARACTER_CREATE_COST["gold"]
+    async def test_character_setup_class_aside_and_personality(self) -> None:
+        character, user = await self.db.create_character(
+            1, "루미", role_class="서포터", aside_name="새벽별", personality="다정"
         )
-        with self.assertRaises(CharacterNameTaken):
-            await self.db.create_character(1, "두번째")
+        self.assertEqual(character["name"], "루미")
+        self.assertEqual(character["role_class"], "서포터")
+        self.assertEqual(character["aside_name"], "새벽별")
+        self.assertEqual(character["personality"], "다정")
+        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"])
+
+        again, _ = await self.db.create_character(
+            1, "루미2", role_class="탱커", personality="쿨"
+        )
+        self.assertEqual(again["id"], character["id"])
+        self.assertEqual(again["name"], "루미2")
+        self.assertEqual(again["role_class"], "탱커")
+        self.assertEqual(len((await self.db.get_profile(1))["characters"]), 1)
+
         with self.assertRaises(ValueError):
             await self.db.create_character(1, "")
-        for index in range(economy.MAX_CHARACTERS - 2):
-            await self.db.create_character(1, f"캐릭터{index}")
-        with self.assertRaises(CharacterLimitReached):
-            await self.db.create_character(1, "넘치는 캐릭터")
+        with self.assertRaises(ValueError):
+            await self.db.create_character(1, "이름", role_class="힐러")
+        with self.assertRaises(ValueError):
+            await self.db.create_character(1, "이름", personality="무뚝뚝")
 
     async def test_active_character_switch(self) -> None:
-        await self.db.add_currency(1, "gold", 10**6)
-        await self.db.add_currency(1, "crayon", 10**4)
-        second, _ = await self.db.create_character(1, "두번째")
-        selected = await self.db.set_active_character(1, second["id"])
+        await self.db.get_profile(1)
+        cursor = self.db.conn.execute(
+            "INSERT INTO characters (user_id, name) VALUES (1, '두번째')"
+        )
+        selected = await self.db.set_active_character(1, cursor.lastrowid)
         self.assertEqual(selected["name"], "두번째")
         profile = await self.db.get_profile(1)
-        self.assertEqual(profile["character"]["id"], second["id"])
+        self.assertEqual(profile["character"]["id"], selected["id"])
         with self.assertRaises(UnknownItem):
             await self.db.set_active_character(1, 999_999)
 

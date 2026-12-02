@@ -51,7 +51,26 @@ MAX_STAR: Final[int] = 5
 MAX_ASIDE_LEVEL: Final[int] = 10
 # 어사이드는 5성부터 열린다.
 ASIDE_UNLOCK_STAR: Final[int] = 5
-MAX_CHARACTERS: Final[int] = 6
+MAX_CHARACTERS: Final[int] = 1
+
+DEFAULT_CLASS: Final[str] = "딜러"
+DEFAULT_PERSONALITY: Final[str] = "밝음"
+
+# 캐릭터를 만들 때 고르는 역할군 (같은 이름의 디스코드 역할도 지급된다)
+CHARACTER_CLASSES: Final[dict[str, str]] = {
+    "탱커": "든든한 방어로 팀을 지킨다",
+    "딜러": "높은 공격력으로 적을 쓰러뜨린다",
+    "서포터": "아군을 회복하고 강화한다",
+}
+
+# 캐릭터 성격
+CHARACTER_PERSONALITIES: Final[dict[str, str]] = {
+    "밝음": "어디서나 웃음이 끊이지 않는다",
+    "츤데레": "퉁명스럽지만 속은 다정하다",
+    "쿨": "감정을 잘 드러내지 않는다",
+    "다정": "누구에게나 따뜻하게 챙긴다",
+    "엉뚱": "예측할 수 없는 행동으로 웃음을 준다",
+}
 
 # 성급별 레벨 상한. 5성(None)은 무제한.
 MAX_LEVEL_BY_STAR: Final[dict[int, int | None]] = {
@@ -71,7 +90,6 @@ BREAKTHROUGH_COSTS: Final[dict[int, dict[str, int]]] = {
 }
 
 # 캐릭터 추가 생성 비용
-CHARACTER_CREATE_COST: Final[dict[str, int]] = {"gold": 5000, "crayon": 300}
 
 # ---------------------------------------------------------------- 출석
 ATTENDANCE_BASE: Final[dict[str, int]] = {"gold": 200, "crayon": 20}

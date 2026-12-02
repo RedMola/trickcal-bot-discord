@@ -1,11 +1,13 @@
-"""성급(1~5성) 디스코드 역할 동기화."""
+"""디스코드 역할 동기화 — 성급(1~5성) 역할과 역할군 역할."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Final
+from typing import Any, Final
 
 import discord
+
+import economy
 
 STAR_ROLE_NAMES: Final[dict[int, str]] = {
     1: "1성",
@@ -24,8 +26,16 @@ STAR_ROLE_COLOURS: Final[dict[int, int]] = {
     5: 0xFFC107,
 }
 
+# 역할군 역할 색
+CLASS_ROLE_COLOURS: Final[dict[str, int]] = {
+    "탱커": 0x5C8D89,
+    "딜러": 0xE4572E,
+    "서포터": 0x8D6CC7,
+}
+
 ROLE_NAMES: Final[frozenset[str]] = frozenset(STAR_ROLE_NAMES.values())
-REASON: Final[str] = "트릭컬 성급 역할 갱신"
+CLASS_ROLE_NAMES: Final[frozenset[str]] = frozenset(economy.CHARACTER_CLASSES)
+REASON: Final[str] = "트릭컬 역할 갱신"
 
 # 대량 동기화가 디스코드 요청 제한에 걸리지 않도록 하는 상한
 SYNC_BATCH_LIMIT: Final[int] = 100
@@ -54,8 +64,10 @@ def needs_sync(role_names: Iterable[str], star: int) -> bool:
     return target not in held or any(name in ROLE_NAMES and name != target for name in held)
 
 
-async def sync_star_role(member: discord.abc.User, star: int) -> str | None:
-    """멤버에게 성급 역할을 주고 이전 성급 역할을 회수한다.
+async def _sync_role(
+    member: discord.abc.User, target: str, colour: int, known: frozenset[str]
+) -> str | None:
+    """target 역할을 지급하고 같은 종류(known)의 다른 역할은 회수한다.
 
     성공하면 None, 사용자에게 보여줄 안내가 필요하면 문장을 돌려준다.
     (DM·권한 부족 같은 경우에도 호출한 명령은 실패시키지 않는다)
@@ -66,15 +78,14 @@ async def sync_star_role(member: discord.abc.User, star: int) -> str | None:
     guild = member.guild
     me = guild.me
     if me is None or not me.guild_permissions.manage_roles:
-        return "봇에 **역할 관리** 권한이 없어 성급 역할을 지급하지 못했어요."
+        return "봇에 **역할 관리** 권한이 없어 역할을 지급하지 못했어요."
 
-    target = star_role_name(star)
     role = discord.utils.get(guild.roles, name=target)
     if role is None:
         try:
             role = await guild.create_role(
                 name=target,
-                colour=discord.Colour(STAR_ROLE_COLOURS[star]),
+                colour=discord.Colour(colour),
                 reason=REASON,
             )
         except discord.Forbidden:
@@ -82,7 +93,7 @@ async def sync_star_role(member: discord.abc.User, star: int) -> str | None:
         except discord.HTTPException:
             return f"`{target}` 역할 생성 중 디스코드 오류가 발생했어요."
 
-    stale = [held for held in member.roles if held.name in ROLE_NAMES and held != role]
+    stale = [held for held in member.roles if held.name in known and held != role]
     try:
         if stale:
             await member.remove_roles(*stale, reason=REASON)
@@ -90,9 +101,32 @@ async def sync_star_role(member: discord.abc.User, star: int) -> str | None:
             await member.add_roles(role, reason=REASON)
     except discord.Forbidden:
         return (
-            "역할 순서 때문에 성급 역할을 바꾸지 못했어요. "
-            "서버 설정에서 봇 역할을 성급 역할보다 위로 올려 주세요."
+            "역할 순서 때문에 역할을 바꾸지 못했어요. "
+            "서버 설정에서 봇 역할을 해당 역할보다 위로 올려 주세요."
         )
     except discord.HTTPException:
-        return "성급 역할 갱신 중 디스코드 오류가 발생했어요."
+        return "역할 갱신 중 디스코드 오류가 발생했어요."
     return None
+
+
+async def sync_star_role(member: discord.abc.User, star: int) -> str | None:
+    """멤버에게 성급 역할을 주고 이전 성급 역할을 회수한다."""
+    return await _sync_role(member, star_role_name(star), STAR_ROLE_COLOURS[star], ROLE_NAMES)
+
+
+async def sync_class_role(member: discord.abc.User, role_class: str) -> str | None:
+    """멤버에게 역할군 역할을 주고 다른 역할군 역할을 회수한다."""
+    if role_class not in CLASS_ROLE_COLOURS:
+        return None
+    return await _sync_role(member, role_class, CLASS_ROLE_COLOURS[role_class], CLASS_ROLE_NAMES)
+
+
+async def sync_character_roles(
+    member: discord.abc.User, character: dict[str, Any]
+) -> list[str]:
+    """성급·역할군 역할을 한 번에 맞추고, 사용자에게 보여줄 안내만 돌려준다."""
+    notes = [
+        await sync_star_role(member, character["star"]),
+        await sync_class_role(member, character.get("role_class", economy.DEFAULT_CLASS)),
+    ]
+    return [note for note in notes if note]

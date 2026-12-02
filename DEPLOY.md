@@ -6,12 +6,12 @@
 
 - 봇 토큰 (Discord Developer Portal → Bot → Reset Token)
 - **Message Content Intent** 활성화 (Bot → Privileged Gateway Intents). 꺼져 있으면 봇이 안내 후 종료합니다.
-- 봇 초대 시 필요한 권한: 채널 보기, 메시지 보내기, 임베드 링크, **역할 관리**(성급 역할 부여), 채널 관리(권장)
+- 봇 초대 시 **관리자(Administrator)** 권한으로 초대합니다. 역할 관리·채널 관리 권한이 모두 포함됩니다.
 
 초대 URL 형식 (`<APP_ID>`만 바꿔서 사용):
 
 ```
-https://discord.com/oauth2/authorize?client_id=<APP_ID>&permissions=268454928&scope=bot%20applications.commands
+https://discord.com/oauth2/authorize?client_id=<APP_ID>&permissions=8&scope=bot%20applications.commands
 ```
 
 ## 2. Docker로 실행 (권장)
