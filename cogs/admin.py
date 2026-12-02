@@ -239,7 +239,7 @@ class AdminCog(commands.Cog, name="운영"):
                     break
                 if time.monotonic() - started > roles.SYNC_BUDGET_SECONDS:
                     break
-                note = await roles.sync_star_role(member, star)
+                note = await roles.sync_star_role(member, star, db=self.bot.db)
                 done += 1
                 if note:
                     failures.append(f"{member.mention}: {note}")
@@ -278,6 +278,46 @@ class AdminCog(commands.Cog, name="운영"):
             interaction.user.id, "server_setup", interaction.guild_id, ", ".join(notes)
         )
         await interaction.followup.send("\n".join(notes), ephemeral=True)
+
+    @app_commands.command(
+        name=i18n.command_name("role-map", "역할매핑"),
+        description=i18n.description(
+            "[Admin] Map a personality/star/class to an existing Discord role.",
+            "[관리자] 성격·성급·역할군을 기존 디스코드 역할에 직접 대응시킵니다.",
+        ),
+    )
+    @app_commands.describe(
+        kind="대응 종류 (성격/성급/역할군)",
+        key="대응 키 (예: 우울, 3성, 탱커)",
+        role="대응할 디스코드 역할",
+    )
+    @app_commands.choices(
+        kind=[
+            app_commands.Choice(name="성격", value="personality"),
+            app_commands.Choice(name="성급", value="star"),
+            app_commands.Choice(name="역할군", value="class"),
+        ]
+    )
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    async def role_map(
+        self,
+        interaction: discord.Interaction,
+        kind: str,
+        key: str,
+        role: discord.Role,
+    ) -> None:
+        await self.bot.db.set_guild_role_mapping(
+            interaction.guild_id, kind, key, role.id
+        )
+        await self.bot.db.record_admin(
+            interaction.user.id, "role_map", interaction.guild_id,
+            f"{kind}:{key} -> {role.id}",
+        )
+        await interaction.response.send_message(
+            f"`{key}` ({kind}) → {role.mention} 역할로 대응했어요.",
+            ephemeral=True,
+        )
 
     @app_commands.command(
         name=i18n.command_name("audit", "감사로그"),

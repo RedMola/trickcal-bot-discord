@@ -77,7 +77,7 @@ class CharacterCog(commands.Cog, name="캐릭터"):
             ),
             colour=0x8AC6D1,
         )
-        notes = await roles.sync_character_roles(interaction.user, selected)
+        notes = await roles.sync_character_roles(interaction.user, selected, db=self.bot.db)
         if notes:
             embed.add_field(name="역할 안내", value="\n".join(notes), inline=False)
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -130,7 +130,7 @@ class CharacterCog(commands.Cog, name="캐릭터"):
             description=f"{ui.traits_text(character)}\n{ui.aside_text(character)}",
             colour=0xF7A8B8,
         )
-        notes = await roles.sync_character_roles(interaction.user, character)
+        notes = await roles.sync_character_roles(interaction.user, character, db=self.bot.db)
         if notes:
             embed.add_field(name="역할 안내", value="\n".join(notes), inline=False)
         await interaction.response.send_message(

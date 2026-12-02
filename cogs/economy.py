@@ -212,7 +212,7 @@ class EconomyCog(commands.Cog, name="경제"):
             colour=0xF7A8B8,
         )
         embed.add_field(name="사용한 재화", value=ui.cost_text(cost), inline=False)
-        note = await roles.sync_star_role(interaction.user, updated["star"])
+        note = await roles.sync_star_role(interaction.user, updated["star"], db=self.bot.db)
         if note:
             embed.add_field(name="역할 안내", value=note, inline=False)
         await interaction.response.send_message(

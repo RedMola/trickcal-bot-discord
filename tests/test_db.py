@@ -167,16 +167,16 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_character_setup_class_aside_and_personality(self) -> None:
         character, user = await self.db.create_character(
-            1, "루미", role_class="서포터", aside_name="새벽별", personality="다정"
+            1, "루미", role_class="서포터", aside_name="새벽별", personality="순수"
         )
         self.assertEqual(character["name"], "루미")
         self.assertEqual(character["role_class"], "서포터")
         self.assertEqual(character["aside_name"], "새벽별")
-        self.assertEqual(character["personality"], "다정")
+        self.assertEqual(character["personality"], "순수")
         self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"])
 
         again, _ = await self.db.create_character(
-            1, "루미2", role_class="탱커", personality="쿨"
+            1, "루미2", role_class="탱커", personality="냉정"
         )
         self.assertEqual(again["id"], character["id"])
         self.assertEqual(again["name"], "루미2")

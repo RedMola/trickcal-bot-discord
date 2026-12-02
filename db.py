@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS characters (
     skill_level INTEGER NOT NULL DEFAULT 1,
     role_class  TEXT NOT NULL DEFAULT '딜러',
     aside_name  TEXT NOT NULL DEFAULT '',
-    personality TEXT NOT NULL DEFAULT '밝음',
+    personality TEXT NOT NULL DEFAULT '활발',
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     UNIQUE (user_id, name)
 );
@@ -176,6 +176,14 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     announce_channel_id INTEGER,
     xp_cooldown         INTEGER,
     levelup_announce    INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS guild_role_mappings (
+    guild_id INTEGER NOT NULL,
+    kind     TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    role_id  INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, kind, key)
 );
 
 CREATE TABLE IF NOT EXISTS seasons (
@@ -393,7 +401,7 @@ class Database:
         for column, ddl in (
             ("role_class", "TEXT NOT NULL DEFAULT '딜러'"),
             ("aside_name", "TEXT NOT NULL DEFAULT ''"),
-            ("personality", "TEXT NOT NULL DEFAULT '밝음'"),
+            ("personality", "TEXT NOT NULL DEFAULT '활발'"),
         ):
             if column not in character_columns:
                 self.conn.execute(f"ALTER TABLE characters ADD COLUMN {column} {ddl}")
@@ -1851,6 +1859,44 @@ class Database:
         self.conn.execute(
             "INSERT INTO guild_settings (guild_id) VALUES (?) ON CONFLICT(guild_id) DO NOTHING",
             (guild_id,),
+        )
+
+    async def get_guild_role_mappings(self, guild_id: int) -> dict[tuple[str, str], int]:
+        return await self._run(self._get_guild_role_mappings_sync, guild_id)
+
+    def _get_guild_role_mappings_sync(self, guild_id: int) -> dict[tuple[str, str], int]:
+        rows = self.conn.execute(
+            "SELECT kind, key, role_id FROM guild_role_mappings WHERE guild_id = ?",
+            (guild_id,),
+        ).fetchall()
+        return {(row["kind"], row["key"]): row["role_id"] for row in rows}
+
+    async def set_guild_role_mapping(
+        self, guild_id: int, kind: str, key: str, role_id: int
+    ) -> None:
+        await self._run(self._set_guild_role_mapping_sync, guild_id, kind, key, role_id)
+
+    def _set_guild_role_mapping_sync(
+        self, guild_id: int, kind: str, key: str, role_id: int
+    ) -> None:
+        self.conn.execute(
+            "INSERT INTO guild_role_mappings (guild_id, kind, key, role_id) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(guild_id, kind, key) DO UPDATE SET role_id = excluded.role_id",
+            (guild_id, kind, key, role_id),
+        )
+
+    async def remove_guild_role_mapping(
+        self, guild_id: int, kind: str, key: str
+    ) -> None:
+        await self._run(self._remove_guild_role_mapping_sync, guild_id, kind, key)
+
+    def _remove_guild_role_mapping_sync(
+        self, guild_id: int, kind: str, key: str
+    ) -> None:
+        self.conn.execute(
+            "DELETE FROM guild_role_mappings WHERE guild_id = ? AND kind = ? AND key = ?",
+            (guild_id, kind, key),
         )
 
     def _backup_sync(self, directory: str, keep: int) -> str:

@@ -54,7 +54,7 @@ ASIDE_UNLOCK_STAR: Final[int] = 5
 MAX_CHARACTERS: Final[int] = 1
 
 DEFAULT_CLASS: Final[str] = "딜러"
-DEFAULT_PERSONALITY: Final[str] = "밝음"
+DEFAULT_PERSONALITY: Final[str] = "활발"
 
 # 캐릭터를 만들 때 고르는 역할군 (같은 이름의 디스코드 역할도 지급된다)
 CHARACTER_CLASSES: Final[dict[str, str]] = {
@@ -65,11 +65,11 @@ CHARACTER_CLASSES: Final[dict[str, str]] = {
 
 # 캐릭터 성격
 CHARACTER_PERSONALITIES: Final[dict[str, str]] = {
-    "밝음": "어디서나 웃음이 끊이지 않는다",
-    "츤데레": "퉁명스럽지만 속은 다정하다",
-    "쿨": "감정을 잘 드러내지 않는다",
-    "다정": "누구에게나 따뜻하게 챙긴다",
-    "엉뚱": "예측할 수 없는 행동으로 웃음을 준다",
+    "우울": "조용하고 생각이 깊다",
+    "활발": "어디서나 웃음이 끊이지 않는다",
+    "순수": "세상 모든 것을 처음 보는 듯하다",
+    "광기": "예측할 수 없는 행동으로 웃음을 준다",
+    "냉정": "감정을 잘 드러내지 않는다",
 }
 
 # 성급별 레벨 상한. 5성(None)은 무제한.

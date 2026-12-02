@@ -35,11 +35,11 @@ CLASS_ROLE_COLOURS: Final[dict[str, int]] = {
 
 # 성격 역할 색
 PERSONALITY_ROLE_COLOURS: Final[dict[str, int]] = {
-    "밝음": 0xFFD54F,
-    "츤데레": 0xF06292,
-    "쿨": 0x64B5F6,
-    "다정": 0x81C784,
-    "엉뚱": 0xBA68C8,
+    "우울": 0x5C6BC0,
+    "활발": 0xFFCA28,
+    "순수": 0xF8BBD0,
+    "광기": 0xD32F2F,
+    "냉정": 0x90A4AE,
 }
 
 ROLE_NAMES: Final[frozenset[str]] = frozenset(STAR_ROLE_NAMES.values())
@@ -77,8 +77,33 @@ def needs_sync(role_names: Iterable[str], star: int) -> bool:
     return target not in held or any(name in ROLE_NAMES and name != target for name in held)
 
 
+def _find_matching_role(guild: discord.Guild, target: str) -> discord.Role | None:
+    """길드에서 target에 대응하는 역할을 찾는다.
+
+    정확히 일치하는 역할이 없으면 대소문자 무시·부분 일치로 기존 역할을
+    찾아 사용할 수 있도록 한다 (사용자가 미리 만들어 둔 역할 직접 대응).
+    """
+    roles_list = getattr(guild, "roles", []) or []
+    # 1. 정확히 일치
+    role = discord.utils.get(roles_list, name=target)
+    if role is not None:
+        return role
+    # 2. 대소문자 무시
+    lowered = target.lower()
+    for candidate in roles_list:
+        if getattr(candidate, "name", "").lower() == lowered:
+            return candidate
+    # 3. 부분 일치 (역할 이름에 target이 포함되거나 그 반대)
+    for candidate in roles_list:
+        name = getattr(candidate, "name", "")
+        if name and (target in name or name in target):
+            return candidate
+    return None
+
+
 async def _sync_role(
-    member: discord.abc.User, target: str, colour: int, known: frozenset[str]
+    member: discord.abc.User, target: str, colour: int, known: frozenset[str],
+    role_id: int | None = None,
 ) -> str | None:
     """target 역할을 지급하고 같은 종류(known)의 다른 역할은 회수한다.
 
@@ -93,7 +118,11 @@ async def _sync_role(
     if me is None or not me.guild_permissions.manage_roles:
         return "봇에 **역할 관리** 권한이 없어 역할을 지급하지 못했어요."
 
-    role = discord.utils.get(guild.roles, name=target)
+    role = None
+    if role_id is not None:
+        role = guild.get_role(role_id)
+    if role is None:
+        role = _find_matching_role(guild, target)
     if role is None:
         try:
             role = await guild.create_role(
@@ -122,16 +151,32 @@ async def _sync_role(
     return None
 
 
-async def sync_star_role(member: discord.abc.User, star: int) -> str | None:
+async def sync_star_role(
+    member: discord.abc.User, star: int, db: Any = None
+) -> str | None:
     """멤버에게 성급 역할을 주고 이전 성급 역할을 회수한다."""
-    return await _sync_role(member, star_role_name(star), STAR_ROLE_COLOURS[star], ROLE_NAMES)
+    role_id = None
+    if db is not None and isinstance(member, discord.Member):
+        mappings = await db.get_guild_role_mappings(member.guild.id)
+        role_id = mappings.get(("star", str(star)))
+    return await _sync_role(
+        member, star_role_name(star), STAR_ROLE_COLOURS[star], ROLE_NAMES, role_id=role_id
+    )
 
 
-async def sync_class_role(member: discord.abc.User, role_class: str) -> str | None:
+async def sync_class_role(
+    member: discord.abc.User, role_class: str, db: Any = None
+) -> str | None:
     """멤버에게 역할군 역할을 주고 다른 역할군 역할을 회수한다."""
     if role_class not in CLASS_ROLE_COLOURS:
         return None
-    return await _sync_role(member, role_class, CLASS_ROLE_COLOURS[role_class], CLASS_ROLE_NAMES)
+    role_id = None
+    if db is not None and isinstance(member, discord.Member):
+        mappings = await db.get_guild_role_mappings(member.guild.id)
+        role_id = mappings.get(("class", role_class))
+    return await _sync_role(
+        member, role_class, CLASS_ROLE_COLOURS[role_class], CLASS_ROLE_NAMES, role_id=role_id
+    )
 
 
 def personality_role_name(personality: str) -> str:
@@ -141,24 +186,31 @@ def personality_role_name(personality: str) -> str:
     return PERSONALITY_ROLE_NAMES[personality]
 
 
-async def sync_personality_role(member: discord.abc.User, personality: str) -> str | None:
+async def sync_personality_role(
+    member: discord.abc.User, personality: str, db: Any = None
+) -> str | None:
     """멤버에게 성격 역할을 주고 다른 성격 역할을 회수한다."""
     if personality not in PERSONALITY_ROLE_COLOURS:
         return None
+    role_id = None
+    if db is not None and isinstance(member, discord.Member):
+        mappings = await db.get_guild_role_mappings(member.guild.id)
+        role_id = mappings.get(("personality", personality))
     return await _sync_role(
-        member, personality, PERSONALITY_ROLE_COLOURS[personality], PERSONALITY_ROLES
+        member, personality, PERSONALITY_ROLE_COLOURS[personality], PERSONALITY_ROLES,
+        role_id=role_id,
     )
 
 
 async def sync_character_roles(
-    member: discord.abc.User, character: dict[str, Any]
+    member: discord.abc.User, character: dict[str, Any], db: Any = None
 ) -> list[str]:
     """성급·역할군 역할을 한 번에 맞추고, 사용자에게 보여줄 안내만 돌려준다."""
     notes = [
-        await sync_star_role(member, character["star"]),
-        await sync_class_role(member, character.get("role_class", economy.DEFAULT_CLASS)),
+        await sync_star_role(member, character["star"], db=db),
+        await sync_class_role(member, character.get("role_class", economy.DEFAULT_CLASS), db=db),
         await sync_personality_role(
-            member, character.get("personality", economy.DEFAULT_PERSONALITY)
+            member, character.get("personality", economy.DEFAULT_PERSONALITY), db=db
         ),
     ]
     return [note for note in notes if note]
@@ -171,7 +223,7 @@ async def _ensure_guild_role(
     roles_list = getattr(guild, "roles", None)
     if roles_list is None:
         roles_list = []
-    existing = discord.utils.get(roles_list, name=name)
+    existing = _find_matching_role(guild, name)
     if existing is not None:
         return existing
     me = getattr(guild, "me", None)
@@ -190,19 +242,19 @@ async def setup_guild_roles(guild: discord.Guild) -> list[str]:
     created = 0
     for star, colour in STAR_ROLE_COLOURS.items():
         role = await _ensure_guild_role(guild, star_role_name(star), colour)
-        if role is None and discord.utils.get(getattr(guild, "roles", []) or [], name=star_role_name(star)) is None:
+        if role is None and _find_matching_role(guild, star_role_name(star)) is None:
             notes.append(f"`{star_role_name(star)}` 역할을 만들지 못했어요.")
         else:
             created += 1
     for role_class, colour in CLASS_ROLE_COLOURS.items():
         role = await _ensure_guild_role(guild, role_class, colour)
-        if role is None and discord.utils.get(getattr(guild, "roles", []) or [], name=role_class) is None:
+        if role is None and _find_matching_role(guild, role_class) is None:
             notes.append(f"`{role_class}` 역할을 만들지 못했어요.")
         else:
             created += 1
     for personality, colour in PERSONALITY_ROLE_COLOURS.items():
         role = await _ensure_guild_role(guild, personality, colour)
-        if role is None and discord.utils.get(getattr(guild, "roles", []) or [], name=personality) is None:
+        if role is None and _find_matching_role(guild, personality) is None:
             notes.append(f"`{personality}` 역할을 만들지 못했어요.")
         else:
             created += 1
