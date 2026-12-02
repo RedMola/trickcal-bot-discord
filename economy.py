@@ -243,6 +243,55 @@ def apply_skill_bonus(amount: int, skill_level: int) -> int:
     return amount * (100 + skill_bonus_pct(skill_level)) // 100
 
 
+# ---------------------------------------------------------------- 연회장·요리·호감도
+@dataclass(frozen=True)
+class Dish:
+    """연회장에서 캐릭터에게 대접하는 요리."""
+
+    key: str
+    name: str
+    emoji: str
+    affinity: int
+    costs: dict[str, int]
+
+
+DISHES: Final[tuple[Dish, ...]] = (
+    Dish("cookie", "모카롱 쿠키", "\U0001F36A", 25, {"macaron": 20}),
+    Dish("cake", "마시멜로 케이크", "\U0001F370", 40, {"marshmallow": 10, "macaron": 10}),
+    Dish("feast", "황금 연회 정찬", "\U0001F371", 120, {"gold": 2000, "marshmallow": 20}),
+)
+DISH_BY_KEY: Final[dict[str, Dish]] = {dish.key: dish for dish in DISHES}
+
+AFFINITY_MAX: Final[int] = 1000
+AFFINITY_LEVEL_STEP: Final[int] = 250
+AFFINITY_MAX_LEVEL: Final[int] = AFFINITY_MAX // AFFINITY_LEVEL_STEP + 1  # 5
+AFFINITY_REWARDS: Final[dict[int, dict[str, int]]] = {
+    2: {"macaron": 200},
+    3: {"crayon": 100},
+    4: {"marshmallow": 30},
+    5: {"eleif": 2},
+}
+
+
+def affinity_level(points: int) -> int:
+    """호감도 포인트로 계산한 단계(1~5)."""
+    return 1 + min(max(points, 0), AFFINITY_MAX) // AFFINITY_LEVEL_STEP
+
+
+def affinity_reward(level: int) -> dict[str, int]:
+    """해당 단계에 도달했을 때 받는 보상."""
+    return dict(AFFINITY_REWARDS.get(level, {}))
+
+
+def affinity_progress(points: int) -> tuple[int, int]:
+    """현재 단계에서 쌓은 포인트와 다음 단계까지 필요한 포인트."""
+    if points >= AFFINITY_MAX:
+        return AFFINITY_MAX, AFFINITY_MAX
+    level = affinity_level(points)
+    base = (level - 1) * AFFINITY_LEVEL_STEP
+    return points - base, AFFINITY_LEVEL_STEP
+
+
 # ---------------------------------------------------------------- 캬롯의 정원
 @dataclass(frozen=True)
 class Crop:

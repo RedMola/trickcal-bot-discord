@@ -25,6 +25,8 @@ KIND_LABELS = {
     "character_create": "캐릭터 생성",
     "garden_plant": "정원 심기",
     "garden_harvest": "정원 수확",
+    "cook": "요리",
+    "affinity": "호감도 상승",
 }
 
 
@@ -365,4 +367,58 @@ def garden_harvest_embed(harvested: list[dict[str, Any]]) -> discord.Embed:
         suffix = " · 두 배!" if entry["lucky"] else ""
         lines.append(f"{emoji} {name} → {unit} **{format_number(entry['amount'])}**{suffix}")
     embed.description = "\n".join(lines)
+    return embed
+
+
+def affinity_text(character: dict[str, Any]) -> str:
+    """캐릭터 호감도 단계와 진행도."""
+    points = character.get("affinity", 0)
+    level = economy.affinity_level(points)
+    return f"호감도 **Lv.{level}** ({format_number(points)} / {format_number(economy.AFFINITY_MAX)})"
+
+
+def recipes_embed(stock: dict[str, int]) -> discord.Embed:
+    """요리법과 보유 수량."""
+    embed = discord.Embed(
+        title="연회장 주방",
+        description=(
+            "재료를 내고 요리를 만든 뒤, `/연회`로 캐릭터에게 대접하면 호감도가 올라요."
+        ),
+        colour=0xE8B4B8,
+    )
+    for dish in economy.DISHES:
+        owned = stock.get(dish.key, 0)
+        embed.add_field(
+            name=f"{dish.emoji} {dish.name}",
+            value=(
+                f"재료 {cost_text(dish.costs)}\n"
+                f"호감도 **+{dish.affinity}** · 보유 {owned}개"
+            ),
+            inline=True,
+        )
+    embed.set_footer(text="호감도 250마다 단계가 오르고, 단계마다 보상이 있어요")
+    return embed
+
+
+def banquet_embed(
+    character: dict[str, Any],
+    dish: economy.Dish,
+    rewards: dict[str, int],
+    levels_gained: int,
+) -> discord.Embed:
+    """연회 결과."""
+    embed = discord.Embed(
+        title=f"{dish.emoji} {dish.name} 대접",
+        description=(
+            f"**{character['name']}** 의 호감도가 **+{dish.affinity}** 올랐어요.\n"
+            f"{affinity_text(character)}"
+        ),
+        colour=0xE8B4B8,
+    )
+    if levels_gained and rewards:
+        embed.add_field(
+            name=f"호감도 Lv.{economy.affinity_level(character['affinity'])} 달성",
+            value=reward_text(rewards),
+            inline=False,
+        )
     return embed

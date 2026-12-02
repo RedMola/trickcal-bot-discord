@@ -10,6 +10,7 @@ from db import (
     CharacterLimitReached,
     CharacterNameTaken,
     Database,
+    DishMissing,
     GardenFull,
     InsufficientFunds,
     MaxSkillLevelReached,
@@ -260,6 +261,53 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user["apostle"], 3)
         user = await self.db.add_currency(1, "marshmallow", 2, detail="test")
         self.assertEqual(user["marshmallow"], 2)
+
+    async def test_cook_and_serve(self) -> None:
+        await self.db.add_currency(1, "macaron", 20)
+        stock, user = await self.db.cook(1, "cookie")
+        self.assertEqual(stock["cookie"], 1)
+        self.assertEqual(user["macaron"], 0)
+
+        character_id = (await self.db.get_profile(1))["character"]["id"]
+        updated, _user, rewards, levels = await self.db.serve_dish(1, character_id, "cookie")
+        self.assertEqual(updated["affinity"], 25)
+        self.assertEqual(levels, 0)
+        self.assertEqual(rewards, {})
+        self.assertEqual(await self.db.dish_stock(1), {})
+
+    async def test_cook_insufficient_funds(self) -> None:
+        with self.assertRaises(InsufficientFunds):
+            await self.db.cook(1, "feast")
+
+    async def test_serve_without_dish(self) -> None:
+        character_id = (await self.db.get_profile(1))["character"]["id"]
+        with self.assertRaises(DishMissing):
+            await self.db.serve_dish(1, character_id, "cookie")
+
+    async def test_serve_unknown_character(self) -> None:
+        await self.db.add_currency(1, "macaron", 20)
+        await self.db.cook(1, "cookie")
+        with self.assertRaises(UnknownItem):
+            await self.db.serve_dish(1, 9999, "cookie")
+
+    async def test_affinity_reward(self) -> None:
+        character_id = (await self.db.get_profile(1))["character"]["id"]
+        self.db.conn.execute("UPDATE characters SET affinity = 240 WHERE id = ?", (character_id,))
+        await self.db.add_currency(1, "macaron", 20)
+        await self.db.cook(1, "cookie")
+        updated, user, rewards, levels = await self.db.serve_dish(1, character_id, "cookie")
+        self.assertEqual(updated["affinity"], 265)
+        self.assertEqual(levels, 1)
+        self.assertEqual(rewards, {"macaron": 200})
+        self.assertEqual(user["macaron"], 200)
+
+    async def test_affinity_caps_at_max(self) -> None:
+        character_id = (await self.db.get_profile(1))["character"]["id"]
+        self.db.conn.execute("UPDATE characters SET affinity = 990 WHERE id = ?", (character_id,))
+        await self.db.add_currency(1, "macaron", 20)
+        await self.db.cook(1, "cookie")
+        updated, _user, _rewards, _levels = await self.db.serve_dish(1, character_id, "cookie")
+        self.assertEqual(updated["affinity"], economy.AFFINITY_MAX)
 
     async def test_skill_level_up(self) -> None:
         await self.db.add_currency(1, "marshmallow", 20)

@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -45,6 +45,15 @@ CREATE TABLE IF NOT EXISTS garden_plots (
 );
 """
 
+BANQUET_SCHEMA = """
+CREATE TABLE IF NOT EXISTS dishes (
+    user_id  INTEGER NOT NULL,
+    dish_key TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, dish_key)
+);
+"""
+
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     user_id             INTEGER PRIMARY KEY,
@@ -68,6 +77,7 @@ CREATE TABLE IF NOT EXISTS characters (
     star        INTEGER NOT NULL DEFAULT 1,
     aside_level INTEGER NOT NULL DEFAULT 1,
     skill_level INTEGER NOT NULL DEFAULT 1,
+    affinity INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     UNIQUE (user_id, name)
 );
@@ -229,6 +239,10 @@ class AsideLocked(Exception):
         self.required_star = required_star
 
 
+class DishMissing(Exception):
+    """대접할 요리가 없을 때."""
+
+
 class MaxSkillLevelReached(Exception):
     """스킬이 이미 최대 레벨일 때."""
 
@@ -307,6 +321,7 @@ class Database:
         self.conn.executescript(BASE_SCHEMA)
         self.conn.executescript(DUNGEON_SCHEMA)
         self.conn.executescript(GARDEN_SCHEMA)
+        self.conn.executescript(BANQUET_SCHEMA)
 
         user_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "active_character_id" not in user_columns:
@@ -326,6 +341,12 @@ class Database:
         if "skill_level" not in character_columns:
             self.conn.execute(
                 "ALTER TABLE characters ADD COLUMN skill_level INTEGER NOT NULL DEFAULT 1"
+            )
+
+        # v5 -> v6: 호감도
+        if "affinity" not in character_columns:
+            self.conn.execute(
+                "ALTER TABLE characters ADD COLUMN affinity INTEGER NOT NULL DEFAULT 0"
             )
 
         shop_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(shop_items)")}
@@ -1202,6 +1223,114 @@ class Database:
         )
         self.conn.commit()
         return True
+
+    # ------------------------------------------------------------------ 연회장
+
+    async def dish_stock(self, user_id: int) -> dict[str, int]:
+        return await self._run(self._dish_stock_sync, user_id)
+
+    def _dish_stock_sync(self, user_id: int) -> dict[str, int]:
+        rows = self.conn.execute(
+            "SELECT dish_key, quantity FROM dishes WHERE user_id = ? AND quantity > 0",
+            (user_id,),
+        ).fetchall()
+        return {row["dish_key"]: row["quantity"] for row in rows}
+
+    async def cook(
+        self, user_id: int, dish_key: str, unlimited: bool = False
+    ) -> tuple[dict[str, int], dict[str, Any]]:
+        return await self._run(self._cook_sync, user_id, dish_key, unlimited)
+
+    def _cook_sync(
+        self, user_id: int, dish_key: str, unlimited: bool
+    ) -> tuple[dict[str, int], dict[str, Any]]:
+        dish = economy.DISH_BY_KEY.get(dish_key)
+        if dish is None:
+            raise ValueError(f"unknown dish: {dish_key}")
+
+        self._ensure_user(user_id)
+        self._tx_begin()
+        try:
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(user, dish.costs, "cook", dish.name)
+            self.conn.execute(
+                "INSERT INTO dishes (user_id, dish_key, quantity) VALUES (?, ?, 1) "
+                "ON CONFLICT(user_id, dish_key) DO UPDATE SET quantity = quantity + 1",
+                (user_id, dish.key),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._dish_stock_sync(user_id), self._fetch_user(user_id)
+
+    async def serve_dish(
+        self, user_id: int, character_id: int, dish_key: str
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], int]:
+        return await self._run(self._serve_dish_sync, user_id, character_id, dish_key)
+
+    def _serve_dish_sync(
+        self, user_id: int, character_id: int, dish_key: str
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], int]:
+        dish = economy.DISH_BY_KEY.get(dish_key)
+        if dish is None:
+            raise ValueError(f"unknown dish: {dish_key}")
+
+        self._ensure_user(user_id)
+        self._tx_begin()
+        try:
+            owned = self.conn.execute(
+                "SELECT id FROM characters WHERE id = ? AND user_id = ?",
+                (character_id, user_id),
+            ).fetchone()
+            if owned is None:
+                raise UnknownItem(character_id)
+
+            stock = self.conn.execute(
+                "SELECT quantity FROM dishes WHERE user_id = ? AND dish_key = ?",
+                (user_id, dish.key),
+            ).fetchone()
+            if stock is None or stock["quantity"] <= 0:
+                raise DishMissing
+
+            if stock["quantity"] > 1:
+                self.conn.execute(
+                    "UPDATE dishes SET quantity = quantity - 1 WHERE user_id = ? AND dish_key = ?",
+                    (user_id, dish.key),
+                )
+            else:
+                self.conn.execute(
+                    "DELETE FROM dishes WHERE user_id = ? AND dish_key = ?",
+                    (user_id, dish.key),
+                )
+
+            character = self._fetch_character(character_id)
+            before = economy.affinity_level(character["affinity"])
+            points = min(character["affinity"] + dish.affinity, economy.AFFINITY_MAX)
+            self.conn.execute(
+                "UPDATE characters SET affinity = ? WHERE id = ?", (points, character_id)
+            )
+            after = economy.affinity_level(points)
+
+            rewards: dict[str, int] = {}
+            for level in range(before + 1, after + 1):
+                for currency, amount in economy.affinity_reward(level).items():
+                    rewards[currency] = rewards.get(currency, 0) + amount
+            if rewards:
+                self._grant_in_tx(
+                    user_id, rewards, "affinity", f"{character['name']} Lv.{after}"
+                )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return (
+            self._fetch_character(character_id),
+            self._fetch_user(user_id),
+            rewards,
+            after - before,
+        )
 
     # ------------------------------------------------------------------ 정원
 
