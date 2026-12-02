@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import i18n
+import roles
 from config import settings
 from db import Database
 
@@ -78,6 +79,29 @@ class TrickcalBot(commands.Bot):
                 await interaction.response.send_message(message, ephemeral=True)
         except discord.HTTPException:
             pass
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        log.info("새 서버에 초대됨: %s(%s)", guild.name, guild.id)
+        try:
+            await roles.setup_guild_roles(guild)
+        except Exception:
+            log.exception("서버 초기 역할 설정 실패: %s", guild.id)
+        channel = guild.system_channel
+        me = guild.me
+        if channel is None or me is None or not channel.permissions_for(me).send_messages:
+            channel = None
+            for candidate in guild.text_channels:
+                if me is not None and candidate.permissions_for(me).send_messages:
+                    channel = candidate
+                    break
+        if channel is not None:
+            try:
+                await channel.send(
+                    "트릭컬 봇이 서버에 찾아왔어요! ` /서버설정 `으로 역할과 기본 설정을 준비해 주세요.\n"
+                    "캐릭터는 `/캐릭터생성`으로 만들 수 있어요."
+                )
+            except discord.HTTPException:
+                pass
 
     async def on_ready(self) -> None:
         log.info("%s(%s) 로그인 완료", self.user, getattr(self.user, "id", "?"))

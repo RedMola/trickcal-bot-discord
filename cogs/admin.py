@@ -263,6 +263,23 @@ class AdminCog(commands.Cog, name="운영"):
             self._role_sync_running.discard(guild_id)
 
     @app_commands.command(
+        name=i18n.command_name("server-setup", "서버설정"),
+        description=i18n.description(
+            "[Admin] Prepare star/class/personality roles for this server.",
+            "[관리자] 이 서버에 성급·역할군·성격 역할을 준비합니다.",
+        ),
+    )
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    async def server_setup(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        notes = await roles.setup_guild_roles(interaction.guild)
+        await self.bot.db.record_admin(
+            interaction.user.id, "server_setup", interaction.guild_id, ", ".join(notes)
+        )
+        await interaction.followup.send("\n".join(notes), ephemeral=True)
+
+    @app_commands.command(
         name=i18n.command_name("audit", "감사로그"),
         description=i18n.description("[Admin] Show recent admin actions.", "[관리자] 최근 운영 기록을 봅니다."),
     )

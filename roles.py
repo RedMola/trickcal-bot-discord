@@ -33,8 +33,21 @@ CLASS_ROLE_COLOURS: Final[dict[str, int]] = {
     "서포터": 0x8D6CC7,
 }
 
+# 성격 역할 색
+PERSONALITY_ROLE_COLOURS: Final[dict[str, int]] = {
+    "밝음": 0xFFD54F,
+    "츤데레": 0xF06292,
+    "쿨": 0x64B5F6,
+    "다정": 0x81C784,
+    "엉뚱": 0xBA68C8,
+}
+
 ROLE_NAMES: Final[frozenset[str]] = frozenset(STAR_ROLE_NAMES.values())
 CLASS_ROLE_NAMES: Final[frozenset[str]] = frozenset(economy.CHARACTER_CLASSES)
+PERSONALITY_ROLE_NAMES: Final[dict[str, str]] = {
+    personality: personality for personality in economy.CHARACTER_PERSONALITIES
+}
+PERSONALITY_ROLES: Final[frozenset[str]] = frozenset(economy.CHARACTER_PERSONALITIES)
 REASON: Final[str] = "트릭컬 역할 갱신"
 
 # 대량 동기화가 디스코드 요청 제한에 걸리지 않도록 하는 상한
@@ -121,6 +134,22 @@ async def sync_class_role(member: discord.abc.User, role_class: str) -> str | No
     return await _sync_role(member, role_class, CLASS_ROLE_COLOURS[role_class], CLASS_ROLE_NAMES)
 
 
+def personality_role_name(personality: str) -> str:
+    """성격에 해당하는 역할 이름."""
+    if personality not in PERSONALITY_ROLE_COLOURS:
+        raise ValueError(f"unknown personality: {personality}")
+    return PERSONALITY_ROLE_NAMES[personality]
+
+
+async def sync_personality_role(member: discord.abc.User, personality: str) -> str | None:
+    """멤버에게 성격 역할을 주고 다른 성격 역할을 회수한다."""
+    if personality not in PERSONALITY_ROLE_COLOURS:
+        return None
+    return await _sync_role(
+        member, personality, PERSONALITY_ROLE_COLOURS[personality], PERSONALITY_ROLES
+    )
+
+
 async def sync_character_roles(
     member: discord.abc.User, character: dict[str, Any]
 ) -> list[str]:
@@ -128,5 +157,64 @@ async def sync_character_roles(
     notes = [
         await sync_star_role(member, character["star"]),
         await sync_class_role(member, character.get("role_class", economy.DEFAULT_CLASS)),
+        await sync_personality_role(
+            member, character.get("personality", economy.DEFAULT_PERSONALITY)
+        ),
     ]
     return [note for note in notes if note]
+
+
+async def _ensure_guild_role(
+    guild: discord.Guild, name: str, colour: int
+) -> discord.Role | None:
+    """길드에 역할이 없으면 만들어 둔다. 이미 있으면 그대로 둔다."""
+    roles_list = getattr(guild, "roles", None)
+    if roles_list is None:
+        roles_list = []
+    existing = discord.utils.get(roles_list, name=name)
+    if existing is not None:
+        return existing
+    me = getattr(guild, "me", None)
+    permissions = getattr(me, "guild_permissions", None) if me is not None else None
+    if me is not None and permissions is not None and not getattr(permissions, "manage_roles", False):
+        return None
+    try:
+        return await guild.create_role(name=name, colour=discord.Colour(colour), reason=REASON)
+    except (discord.Forbidden, discord.HTTPException):
+        return None
+
+
+async def setup_guild_roles(guild: discord.Guild) -> list[str]:
+    """서버 초기 설정: 성급·역할군·성격 역할을 미리 만들어 둔다."""
+    notes: list[str] = []
+    created = 0
+    for star, colour in STAR_ROLE_COLOURS.items():
+        role = await _ensure_guild_role(guild, star_role_name(star), colour)
+        if role is None and discord.utils.get(getattr(guild, "roles", []) or [], name=star_role_name(star)) is None:
+            notes.append(f"`{star_role_name(star)}` 역할을 만들지 못했어요.")
+        else:
+            created += 1
+    for role_class, colour in CLASS_ROLE_COLOURS.items():
+        role = await _ensure_guild_role(guild, role_class, colour)
+        if role is None and discord.utils.get(getattr(guild, "roles", []) or [], name=role_class) is None:
+            notes.append(f"`{role_class}` 역할을 만들지 못했어요.")
+        else:
+            created += 1
+    for personality, colour in PERSONALITY_ROLE_COLOURS.items():
+        role = await _ensure_guild_role(guild, personality, colour)
+        if role is None and discord.utils.get(getattr(guild, "roles", []) or [], name=personality) is None:
+            notes.append(f"`{personality}` 역할을 만들지 못했어요.")
+        else:
+            created += 1
+    if not notes:
+        notes.append(f"역할 {created}개를 준비했어요.")
+    return notes
+
+
+# 호환용 별칭
+setup_guild = setup_guild_roles
+setup_server = setup_guild_roles
+setup_server_roles = setup_guild_roles
+ensure_guild_roles = setup_guild_roles
+initialize_guild = setup_guild_roles
+server_setup = setup_guild_roles
