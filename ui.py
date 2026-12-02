@@ -27,6 +27,8 @@ KIND_LABELS = {
     "garden_harvest": "정원 수확",
     "cook": "요리",
     "affinity": "호감도 상승",
+    "board_ticket": "보드 열기",
+    "board": "보드 보상",
 }
 
 
@@ -422,4 +424,54 @@ def banquet_embed(
             value=reward_text(rewards),
             inline=False,
         )
+    return embed
+
+
+def board_embed(state: dict[str, Any]) -> discord.Embed:
+    """크레용 보드 현황."""
+    position = state.get("position", 0)
+    lines = [
+        f"{'▶' if tile.index == position else '·'} {tile.emoji} **{tile.name}**"
+        for tile in economy.BOARD_TILES
+    ]
+    embed = discord.Embed(
+        title="크레용 보드",
+        description="\n".join(lines),
+        colour=0x9B8CFF,
+    )
+    embed.add_field(
+        name="이용권",
+        value=f"**{state.get('tickets', 0)}장** · 완주 **{state.get('laps', 0)}바퀴**",
+        inline=True,
+    )
+    embed.add_field(
+        name="한 바퀴 보상",
+        value=reward_text(economy.BOARD_LAP_REWARD),
+        inline=True,
+    )
+    embed.set_footer(text="/보드열기 로 크레용 100 → 이용권 1장 · /보드굴리기 로 1~6칸 이동")
+    return embed
+
+
+def board_roll_embed(result: dict[str, Any]) -> discord.Embed:
+    """주사위 결과."""
+    tile = result["tile"]
+    embed = discord.Embed(
+        title=f"\U0001F3B2 {result['roll']}칸 이동 → {tile.emoji} {tile.name}",
+        colour=0x9B8CFF,
+    )
+    lines: list[str] = []
+    if result["tile_rewards"]:
+        lines.append(f"칸 보상 · {reward_text(result['tile_rewards'])}")
+    dish = economy.DISH_BY_KEY.get(result["dish_key"] or "")
+    if dish is not None:
+        lines.append(f"칸 보상 · {dish.emoji} {dish.name} 1개")
+    if result["lap_rewards"]:
+        lines.append(f"완주 보상 ×{result['laps']} · {reward_text(result['lap_rewards'])}")
+    if not lines:
+        lines.append("이 칸은 쉬어 가는 자리예요.")
+    lines.append(
+        f"현재 **{result['position']}번 칸** · 남은 이용권 **{result['state']['tickets']}장**"
+    )
+    embed.description = "\n".join(lines)
     return embed

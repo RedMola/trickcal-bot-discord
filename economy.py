@@ -337,3 +337,53 @@ def crop_harvest(crop: Crop, roll: float) -> tuple[int, bool]:
     """수확량과 행운 여부. roll 은 0 이상 1 미만의 난수."""
     lucky = roll < crop.lucky_chance
     return crop.yield_amount * (GARDEN_LUCKY_MULTIPLIER if lucky else 1), lucky
+
+# ---------------------------------------------------------------- 크레용 보드
+@dataclass(frozen=True, slots=True)
+class BoardTile:
+    """크레용 보드의 한 칸."""
+
+    index: int
+    name: str
+    emoji: str
+    kind: str  # start | currency | dish | move | rest
+    currency: str | None = None
+    amount: int = 0
+
+
+BOARD_SIZE: Final[int] = 12
+BOARD_ENTRY_COST: Final[dict[str, int]] = {"crayon": 100}
+BOARD_TICKET_MAX: Final[int] = 5
+BOARD_DICE_MIN: Final[int] = 1
+BOARD_DICE_MAX: Final[int] = 6
+BOARD_LAP_REWARD: Final[dict[str, int]] = {"gold": 1000, "crayon": 200}
+BOARD_MOVE_STEPS: Final[int] = 2
+
+BOARD_TILES: Final[tuple[BoardTile, ...]] = (
+    BoardTile(0, "출발", "\U0001F3A8", "start"),
+    BoardTile(1, "모카롱 상자", "\U0001F36A", "currency", "macaron", 20),
+    BoardTile(2, "골드 주머니", "\U0001F4B0", "currency", "gold", 400),
+    BoardTile(3, "크레용 한 자루", "\U0001F58D", "currency", "crayon", 30),
+    BoardTile(4, "마시멜로 구름", "\U0001F361", "currency", "marshmallow", 2),
+    BoardTile(5, "앞으로 두 칸", "\U0001F3B2", "move", amount=BOARD_MOVE_STEPS),
+    BoardTile(6, "슈카롱 보따리", "\U0001F9C1", "currency", "shukaron", 10),
+    BoardTile(7, "골드 궤짝", "\U0001F48E", "currency", "gold", 800),
+    BoardTile(8, "요리 선물", "\U0001F371", "dish"),
+    BoardTile(9, "엘리프 조각", "\U0001F48D", "currency", "eleif", 1),
+    BoardTile(10, "사도 증명서", "\U0001F4DC", "currency", "apostle", 1),
+    BoardTile(11, "휴식", "\U0001F634", "rest"),
+)
+BOARD_BY_INDEX: Final[dict[int, BoardTile]] = {tile.index: tile for tile in BOARD_TILES}
+
+
+def board_tile(index: int) -> BoardTile:
+    """칸 번호로 보드 칸을 찾는다 (순환)."""
+    return BOARD_BY_INDEX[index % BOARD_SIZE]
+
+
+def board_move(position: int, steps: int) -> tuple[int, int]:
+    """보드에서 steps 칸 전진했을 때의 위치와 완주 횟수."""
+    if steps <= 0:
+        return position % BOARD_SIZE, 0
+    total = position % BOARD_SIZE + steps
+    return total % BOARD_SIZE, total // BOARD_SIZE

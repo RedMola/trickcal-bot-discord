@@ -18,6 +18,7 @@ EXTENSIONS = (
     "cogs.dungeon",
     "cogs.garden",
     "cogs.banquet",
+    "cogs.board",
 )
 
 
