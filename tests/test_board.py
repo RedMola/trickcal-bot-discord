@@ -3,27 +3,43 @@ import tempfile
 import unittest
 
 import economy
-from db import BoardTicketMissing, Database, InsufficientFunds
+from db import BoardComplete, BoardGateLocked, Database, InsufficientFunds
 
 
 class BoardRulesTest(unittest.TestCase):
-    def test_tiles_cover_board(self) -> None:
-        self.assertEqual(len(economy.BOARD_TILES), economy.BOARD_SIZE)
-        self.assertEqual(
-            [tile.index for tile in economy.BOARD_TILES], list(range(economy.BOARD_SIZE))
-        )
-        for tile in economy.BOARD_TILES:
-            if tile.kind == "currency":
-                self.assertIn(tile.currency, economy.CURRENCIES)
-                self.assertGreater(tile.amount, 0)
-        self.assertEqual(economy.board_tile(0).kind, "start")
-        self.assertEqual(economy.board_tile(economy.BOARD_SIZE + 3).index, 3)
+    def test_nodes_cover_three_gates(self) -> None:
+        self.assertEqual(economy.BOARD_MAX_GATE, 3)
+        self.assertEqual(len(economy.BOARD_NODES), 24)
+        self.assertEqual(len(economy.BOARD_BY_KEY), 24)
+        for gate in range(1, economy.BOARD_MAX_GATE + 1):
+            nodes = economy.board_nodes(gate)
+            self.assertEqual([node.index for node in nodes], list(range(1, 9)))
+            for node in nodes:
+                self.assertIn(node.stat, economy.BOARD_STATS)
+                self.assertIn(node.grade, economy.BOARD_GRADE_NAMES)
 
-    def test_move_wraps_and_counts_laps(self) -> None:
-        self.assertEqual(economy.board_move(0, 3), (3, 0))
-        self.assertEqual(economy.board_move(10, 3), (1, 1))
-        self.assertEqual(economy.board_move(11, 12), (11, 1))
-        self.assertEqual(economy.board_move(5, 0), (5, 0))
+    def test_cost_scales_by_gate(self) -> None:
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g1-1"]), 10)
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g1-5"]), 40)
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g2-1"]), 20)
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g3-8"]), 480)
+
+    def test_totals_own_and_shared(self) -> None:
+        totals = economy.board_totals({"g1-1", "g1-5"}, {"g1-5", "g2-6"})
+        self.assertEqual(totals["crit"]["flat"], 16)
+        self.assertEqual(totals["attack"]["flat"], 6)
+        self.assertEqual(totals["crit"]["total"], 16)
+        self.assertEqual(economy.board_power(totals), 22)
+
+    def test_special_counts_as_percent(self) -> None:
+        totals = economy.board_totals({"g1-1", "g1-8"}, set())
+        self.assertEqual(totals["crit_dmg_res"]["pct"], 8)
+        self.assertEqual(totals["crit"]["total"], 8)
+        self.assertEqual(economy.board_power(totals), 8)
+
+    def test_special_applies_to_other_characters(self) -> None:
+        totals = economy.board_totals(set(), {"g1-8"})
+        self.assertEqual(totals["crit_dmg_res"]["pct"], 8)
 
 
 class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
@@ -35,71 +51,61 @@ class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.db.close()
 
-    async def _set_position(self, position: int) -> None:
-        self.db.conn.execute("UPDATE boards SET position = ? WHERE user_id = 1", (position,))
-
-    async def test_buy_ticket_spends_crayons(self) -> None:
+    async def test_initial_state(self) -> None:
         state = await self.db.board_state(1)
-        self.assertEqual(state["tickets"], 0)
-        await self.db.add_currency(1, "crayon", 500)
-        before = (await self.db.get_user(1))["crayon"]
-        state = await self.db.buy_board_ticket(1, 2)
-        self.assertEqual(state["tickets"], 2)
-        user = await self.db.get_user(1)
-        self.assertEqual(
-            user["crayon"], before - economy.BOARD_ENTRY_COST["crayon"] * 2
-        )
+        self.assertEqual(state["gate"], 1)
+        self.assertEqual(state["gate_painted"], 0)
+        self.assertEqual(state["gate_total"], 8)
+        self.assertEqual(state["next"].key, "g1-1")
+        self.assertEqual(state["next_cost"], 10)
+        self.assertEqual(state["power"], 0)
 
-    async def test_buy_ticket_without_crayons(self) -> None:
+    async def test_paint_spends_crayons_and_advances(self) -> None:
+        await self.db.add_currency(1, "crayon", 100)
+        before = (await self.db.get_user(1))["crayon"]
+        state, node = await self.db.paint_board(1)
+        self.assertEqual(node.key, "g1-1")
+        self.assertEqual(state["next"].key, "g1-2")
+        self.assertEqual(state["gate_painted"], 1)
+        self.assertEqual((await self.db.get_user(1))["crayon"], before - 10)
+        self.assertEqual(state["stats"]["crit"]["total"], 8)
+
+    async def test_paint_without_crayons(self) -> None:
         user = await self.db.get_user(1)
         await self.db.revoke_currency(1, "crayon", user["crayon"], 0, "drain")
         with self.assertRaises(InsufficientFunds):
-            await self.db.buy_board_ticket(1, 1)
+            await self.db.paint_board(1)
 
-    async def test_roll_requires_ticket(self) -> None:
-        with self.assertRaises(BoardTicketMissing):
-            await self.db.roll_board(1, rng=lambda: 1)
+    async def test_gate_locked_until_complete(self) -> None:
+        with self.assertRaises(BoardGateLocked):
+            await self.db.open_board_gate(1, unlimited=True)
 
-    async def test_roll_grants_tile_reward(self) -> None:
-        await self.db.buy_board_ticket(1, 1, unlimited=True)
-        result = await self.db.roll_board(1, rng=lambda: 2)
-        self.assertEqual(result["roll"], 2)
-        self.assertEqual(result["position"], 2)
-        self.assertEqual(result["state"]["tickets"], 0)
-        tile = economy.board_tile(2)
-        user = await self.db.get_user(1)
-        self.assertEqual(
-            user[tile.currency], economy.STARTING_BALANCE[tile.currency] + tile.amount
-        )
+    async def test_open_gate_after_painting(self) -> None:
+        for _ in range(8):
+            await self.db.paint_board(1, unlimited=True)
+        state = await self.db.board_state(1)
+        self.assertTrue(state["gate_complete"])
+        with self.assertRaises(BoardComplete):
+            await self.db.paint_board(1)
+        state, gate, cost = await self.db.open_board_gate(1, unlimited=True)
+        self.assertEqual(gate, 2)
+        self.assertEqual(cost, economy.BOARD_GATE_COSTS[2])
+        self.assertEqual(state["gate"], 2)
+        self.assertEqual(state["next"].key, "g2-1")
+        self.assertEqual(state["next_cost"], 20)
 
-    async def test_roll_counts_lap_reward(self) -> None:
-        await self.db.buy_board_ticket(1, 1, unlimited=True)
-        await self._set_position(10)
-        result = await self.db.roll_board(1, rng=lambda: 3)
-        self.assertEqual(result["position"], 1)
-        self.assertEqual(result["laps"], 1)
-        self.assertEqual(result["lap_rewards"], economy.BOARD_LAP_REWARD)
-        user = await self.db.get_user(1)
-        self.assertEqual(
-            user["gold"], economy.STARTING_BALANCE["gold"] + economy.BOARD_LAP_REWARD["gold"]
-        )
-        self.assertEqual(user["crayon"], economy.STARTING_BALANCE["crayon"] + economy.BOARD_LAP_REWARD["crayon"])
-        self.assertEqual(user["macaron"], economy.board_tile(1).amount)
-
-    async def test_dish_tile_gives_dish(self) -> None:
-        await self.db.buy_board_ticket(1, 1, unlimited=True)
-        await self._set_position(7)
-        result = await self.db.roll_board(1, rng=lambda: 1)
-        self.assertEqual(result["position"], 8)
-        self.assertIn(result["dish_key"], economy.DISH_BY_KEY)
-        self.assertEqual(await self.db.dish_stock(1), {result["dish_key"]: 1})
-
-    async def test_move_tile_hops_forward(self) -> None:
-        await self.db.buy_board_ticket(1, 1, unlimited=True)
-        await self._set_position(4)
-        result = await self.db.roll_board(1, rng=lambda: 1)
-        self.assertEqual(result["position"], 7)
-        self.assertEqual(result["tile_rewards"], {"gold": 800})
+    async def test_shared_grades_apply_to_other_characters(self) -> None:
+        for _ in range(5):
+            await self.db.paint_board(1, unlimited=True)
+        self.db.conn.execute("INSERT INTO characters (user_id, name) VALUES (1, '둘째')")
+        second = self.db.conn.execute(
+            "SELECT id FROM characters WHERE user_id = 1 ORDER BY id DESC LIMIT 1"
+        ).fetchone()["id"]
+        await self.db.set_active_character(1, second)
+        state = await self.db.board_state(1)
+        self.assertEqual(state["character"]["name"], "둘째")
+        self.assertEqual(state["stats"]["crit"]["total"], 8)
+        self.assertEqual(state["stats"]["hp"]["total"], 0)
 
 
 if __name__ == "__main__":

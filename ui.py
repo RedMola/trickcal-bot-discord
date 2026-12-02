@@ -27,8 +27,8 @@ KIND_LABELS = {
     "garden_harvest": "정원 수확",
     "cook": "요리",
     "affinity": "호감도 상승",
-    "board_ticket": "보드 열기",
-    "board": "보드 보상",
+    "board_paint": "보드 칠하기",
+    "board_gate": "관문 개방",
 }
 
 
@@ -428,50 +428,99 @@ def banquet_embed(
 
 
 def board_embed(state: dict[str, Any]) -> discord.Embed:
-    """크레용 보드 현황."""
-    position = state.get("position", 0)
+    """사도 성장 보드 현황."""
+    character = state["character"]
+    gate = state["gate"]
+    embed = discord.Embed(
+        title=f"보드 · {character['name']}",
+        description=(
+            f"{gate}관문 · **{state['gate_painted']}/{state['gate_total']}** 칸 · "
+            f"전투력 **{format_number(state['power'])}**"
+        ),
+        colour=0x9B8CFF,
+    )
+    for number in range(1, state["max_gate"] + 1):
+        if number > gate:
+            embed.add_field(
+                name=f"{number}관문",
+                value="🔒 앞 관문을 다 칠하면 열 수 있어요",
+                inline=False,
+            )
+            continue
+        marks: list[str] = []
+        for node in economy.board_nodes(number):
+            if node.key in state["own"]:
+                mark = "✅"
+            elif state["next"] is not None and node.key == state["next"].key:
+                mark = "👉"
+            else:
+                mark = "▫️"
+            prefix = {"advanced": "🔷", "special": "⭐"}.get(node.grade, "")
+            marks.append(f"{mark}{prefix}{economy.board_node_name(node)}")
+        embed.add_field(name=f"{number}관문", value=" · ".join(marks), inline=False)
+
     lines = [
-        f"{'▶' if tile.index == position else '·'} {tile.emoji} **{tile.name}**"
-        for tile in economy.BOARD_TILES
+        f"{economy.BOARD_STATS[stat]} **{format_number(entry['total'])}**"
+        + (f" (+{entry['pct']}%)" if entry["pct"] else "")
+        for stat, entry in state["stats"].items()
+        if entry["total"]
     ]
-    embed = discord.Embed(
-        title="크레용 보드",
-        description="\n".join(lines),
-        colour=0x9B8CFF,
-    )
     embed.add_field(
-        name="이용권",
-        value=f"**{state.get('tickets', 0)}장** · 완주 **{state.get('laps', 0)}바퀴**",
-        inline=True,
+        name="스탯", value="\n".join(lines) or "아직 칠한 칸이 없어요", inline=True
     )
-    embed.add_field(
-        name="한 바퀴 보상",
-        value=reward_text(economy.BOARD_LAP_REWARD),
-        inline=True,
-    )
-    embed.set_footer(text="/보드열기 로 크레용 100 → 이용권 1장 · /보드굴리기 로 1~6칸 이동")
+    if state["next"] is not None:
+        embed.add_field(
+            name="다음 칸",
+            value=(
+                f"{economy.board_node_name(state['next'])} "
+                f"({economy.BOARD_GRADE_NAMES[state['next'].grade]})\n"
+                f"크레용 {format_number(state['next_cost'])} · `/보드칠하기`"
+            ),
+            inline=True,
+        )
+    embed.set_footer(text="🔷상급 · ⭐특수 칸은 내 모든 사도에게 적용돼요")
     return embed
 
 
-def board_roll_embed(result: dict[str, Any]) -> discord.Embed:
-    """주사위 결과."""
-    tile = result["tile"]
+def board_paint_embed(state: dict[str, Any], node: economy.BoardNode) -> discord.Embed:
+    """칸을 칠한 결과."""
     embed = discord.Embed(
-        title=f"\U0001F3B2 {result['roll']}칸 이동 → {tile.emoji} {tile.name}",
+        title=f"{economy.board_node_name(node)} 칠하기",
+        description=(
+            f"{state['gate']}관문 **{state['gate_painted']}/{state['gate_total']}** 칸 · "
+            f"전투력 **{format_number(state['power'])}**\n"
+            f"크레용 **{format_number(economy.board_node_cost(node))}** 사용"
+        ),
         colour=0x9B8CFF,
     )
-    lines: list[str] = []
-    if result["tile_rewards"]:
-        lines.append(f"칸 보상 · {reward_text(result['tile_rewards'])}")
-    dish = economy.DISH_BY_KEY.get(result["dish_key"] or "")
-    if dish is not None:
-        lines.append(f"칸 보상 · {dish.emoji} {dish.name} 1개")
-    if result["lap_rewards"]:
-        lines.append(f"완주 보상 ×{result['laps']} · {reward_text(result['lap_rewards'])}")
-    if not lines:
-        lines.append("이 칸은 쉬어 가는 자리예요.")
-    lines.append(
-        f"현재 **{result['position']}번 칸** · 남은 이용권 **{result['state']['tickets']}장**"
-    )
-    embed.description = "\n".join(lines)
+    if state["next"] is not None:
+        embed.add_field(
+            name="다음 칸",
+            value=(
+                f"{economy.board_node_name(state['next'])} · "
+                f"크레용 {format_number(state['next_cost'])}"
+            ),
+            inline=False,
+        )
+    else:
+        embed.add_field(
+            name="관문 완성",
+            value="`/보드관문`으로 다음 관문을 열 수 있어요",
+            inline=False,
+        )
     return embed
+
+
+def board_gate_embed(
+    state: dict[str, Any], gate: int, cost: dict[str, int]
+) -> discord.Embed:
+    """관문을 연 결과."""
+    return discord.Embed(
+        title=f"{gate}관문 개방",
+        description=(
+            f"재료 {cost_text(cost)} 사용\n"
+            f"{gate}관문은 칸마다 크레용이 **{economy.BOARD_GATE_SCALE}배** 더 들어요.\n"
+            f"`/보드칠하기`로 이어서 칠해 보세요."
+        ),
+        colour=0x9B8CFF,
+    )

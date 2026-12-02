@@ -338,52 +338,122 @@ def crop_harvest(crop: Crop, roll: float) -> tuple[int, bool]:
     lucky = roll < crop.lucky_chance
     return crop.yield_amount * (GARDEN_LUCKY_MULTIPLIER if lucky else 1), lucky
 
-# ---------------------------------------------------------------- 크레용 보드
+# ---------------------------------------------------------------- 사도 보드
 @dataclass(frozen=True, slots=True)
-class BoardTile:
-    """크레용 보드의 한 칸."""
+class BoardNode:
+    """보드 한 칸. 크레파스(크레용)로 칠하면 스탯이 오른다."""
 
+    key: str
+    gate: int
     index: int
-    name: str
-    emoji: str
-    kind: str  # start | currency | dish | move | rest
-    currency: str | None = None
-    amount: int = 0
+    stat: str
+    grade: str
+    amount: int
 
 
-BOARD_SIZE: Final[int] = 12
-BOARD_ENTRY_COST: Final[dict[str, int]] = {"crayon": 100}
-BOARD_TICKET_MAX: Final[int] = 5
-BOARD_DICE_MIN: Final[int] = 1
-BOARD_DICE_MAX: Final[int] = 6
-BOARD_LAP_REWARD: Final[dict[str, int]] = {"gold": 1000, "crayon": 200}
-BOARD_MOVE_STEPS: Final[int] = 2
+BOARD_STATS: Final[dict[str, str]] = {
+    "attack": "공격력",
+    "hp": "체력",
+    "crit": "치명타",
+    "crit_dmg": "치명 피해",
+    "crit_res": "치명타 저항",
+    "crit_dmg_res": "치명 피해 저항",
+    "p_def": "물리 방어력",
+    "m_def": "마법 방어력",
+}
+# 칸 등급. 일반 칸은 칠한 사도만, 상급·특수 칸은 내 모든 사도에게 적용된다.
+BOARD_GRADE_NAMES: Final[dict[str, str]] = {
+    "normal": "일반",
+    "advanced": "상급",
+    "special": "특수",
+}
+BOARD_GRADE_COST: Final[dict[str, int]] = {"normal": 10, "advanced": 40, "special": 120}
+BOARD_SHARED_GRADES: Final[tuple[str, ...]] = ("advanced", "special")
+BOARD_MAX_GATE: Final[int] = 3
+BOARD_GATE_SCALE: Final[int] = 2  # 관문이 오를수록 칸 비용이 2배씩
+BOARD_GATE_COSTS: Final[dict[int, dict[str, int]]] = {
+    2: {"gold": 3000, "crayon": 300},
+    3: {"gold": 8000, "crayon": 800},
+}
 
-BOARD_TILES: Final[tuple[BoardTile, ...]] = (
-    BoardTile(0, "출발", "\U0001F3A8", "start"),
-    BoardTile(1, "모카롱 상자", "\U0001F36A", "currency", "macaron", 20),
-    BoardTile(2, "골드 주머니", "\U0001F4B0", "currency", "gold", 400),
-    BoardTile(3, "크레용 한 자루", "\U0001F58D", "currency", "crayon", 30),
-    BoardTile(4, "마시멜로 구름", "\U0001F361", "currency", "marshmallow", 2),
-    BoardTile(5, "앞으로 두 칸", "\U0001F3B2", "move", amount=BOARD_MOVE_STEPS),
-    BoardTile(6, "슈카롱 보따리", "\U0001F9C1", "currency", "shukaron", 10),
-    BoardTile(7, "골드 궤짝", "\U0001F48E", "currency", "gold", 800),
-    BoardTile(8, "요리 선물", "\U0001F371", "dish"),
-    BoardTile(9, "엘리프 조각", "\U0001F48D", "currency", "eleif", 1),
-    BoardTile(10, "사도 증명서", "\U0001F4DC", "currency", "apostle", 1),
-    BoardTile(11, "휴식", "\U0001F634", "rest"),
+BOARD_NODES: Final[tuple[BoardNode, ...]] = (
+    # 1관문
+    BoardNode("g1-1", 1, 1, "crit", "normal", 8),
+    BoardNode("g1-2", 1, 2, "crit", "normal", 8),
+    BoardNode("g1-3", 1, 3, "hp", "normal", 8),
+    BoardNode("g1-4", 1, 4, "attack", "normal", 6),
+    BoardNode("g1-5", 1, 5, "crit", "advanced", 8),
+    BoardNode("g1-6", 1, 6, "attack", "normal", 6),
+    BoardNode("g1-7", 1, 7, "crit_dmg", "normal", 8),
+    BoardNode("g1-8", 1, 8, "crit_dmg_res", "special", 8),
+    # 2관문
+    BoardNode("g2-1", 2, 1, "hp", "normal", 8),
+    BoardNode("g2-2", 2, 2, "crit", "normal", 8),
+    BoardNode("g2-3", 2, 3, "crit_dmg_res", "advanced", 8),
+    BoardNode("g2-4", 2, 4, "attack", "normal", 6),
+    BoardNode("g2-5", 2, 5, "hp", "normal", 8),
+    BoardNode("g2-6", 2, 6, "attack", "advanced", 6),
+    BoardNode("g2-7", 2, 7, "crit_dmg", "special", 8),
+    BoardNode("g2-8", 2, 8, "p_def", "normal", 10),
+    # 3관문
+    BoardNode("g3-1", 3, 1, "attack", "normal", 6),
+    BoardNode("g3-2", 3, 2, "crit", "normal", 8),
+    BoardNode("g3-3", 3, 3, "m_def", "normal", 10),
+    BoardNode("g3-4", 3, 4, "hp", "normal", 8),
+    BoardNode("g3-5", 3, 5, "hp", "advanced", 8),
+    BoardNode("g3-6", 3, 6, "crit_dmg", "normal", 8),
+    BoardNode("g3-7", 3, 7, "crit_res", "special", 8),
+    BoardNode("g3-8", 3, 8, "attack", "special", 6),
 )
-BOARD_BY_INDEX: Final[dict[int, BoardTile]] = {tile.index: tile for tile in BOARD_TILES}
+BOARD_BY_KEY: Final[dict[str, BoardNode]] = {node.key: node for node in BOARD_NODES}
 
 
-def board_tile(index: int) -> BoardTile:
-    """칸 번호로 보드 칸을 찾는다 (순환)."""
-    return BOARD_BY_INDEX[index % BOARD_SIZE]
+def board_nodes(gate: int) -> tuple[BoardNode, ...]:
+    """해당 관문의 칸 목록 (칠하는 순서)."""
+    return tuple(node for node in BOARD_NODES if node.gate == gate)
 
 
-def board_move(position: int, steps: int) -> tuple[int, int]:
-    """보드에서 steps 칸 전진했을 때의 위치와 완주 횟수."""
-    if steps <= 0:
-        return position % BOARD_SIZE, 0
-    total = position % BOARD_SIZE + steps
-    return total % BOARD_SIZE, total // BOARD_SIZE
+def board_node_cost(node: BoardNode) -> int:
+    """칸을 칠하는 데 드는 크레용."""
+    return BOARD_GRADE_COST[node.grade] * BOARD_GATE_SCALE ** (node.gate - 1)
+
+
+def board_node_name(node: BoardNode) -> str:
+    """칸에 적힌 효과 문구."""
+    label = BOARD_STATS[node.stat]
+    if node.grade == "special":
+        return f"{label} {node.amount}%"
+    return f"{label} +{node.amount}"
+
+
+def board_totals(own: set[str], shared: set[str]) -> dict[str, dict[str, int]]:
+    """칠한 칸에서 스탯 합계(고정치·%·최종)를 계산한다."""
+    totals: dict[str, dict[str, int]] = {
+        stat: {"flat": 0, "pct": 0, "total": 0} for stat in BOARD_STATS
+    }
+
+    def apply(node: BoardNode) -> None:
+        entry = totals[node.stat]
+        if node.grade == "special":
+            entry["pct"] += node.amount
+        else:
+            entry["flat"] += node.amount
+
+    for key in own:
+        node = BOARD_BY_KEY.get(key)
+        if node is not None:
+            apply(node)
+    for key in shared:
+        if key in own:
+            continue
+        node = BOARD_BY_KEY.get(key)
+        if node is not None and node.grade in BOARD_SHARED_GRADES:
+            apply(node)
+    for entry in totals.values():
+        entry["total"] = entry["flat"] * (100 + entry["pct"]) // 100
+    return totals
+
+
+def board_power(totals: dict[str, dict[str, int]]) -> int:
+    """스탯 합계로 계산한 전투력."""
+    return sum(entry["total"] for entry in totals.values())

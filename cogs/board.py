@@ -1,4 +1,4 @@
-"""크레용 보드 — 크레용으로 이용권을 열고 주사위를 굴려 칸마다 보상을 받는다."""
+"""사도 보드 — 크레용(크레파스)으로 칸을 칠해 스탯을 올린다."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from discord.ext import commands
 
 import access
 import db
-import economy
 import i18n
 import ui
 
@@ -25,7 +24,8 @@ class BoardCog(commands.Cog, name="보드"):
     @app_commands.command(
         name=i18n.command_name("board", "보드"),
         description=i18n.description(
-            "Show the crayon board.", "크레용 보드 현황과 이용권을 확인합니다."
+            "Show the growth board of your apostle.",
+            "현재 사도의 보드와 스탯을 확인합니다.",
         ),
     )
     async def board(self, interaction: discord.Interaction) -> None:
@@ -33,58 +33,67 @@ class BoardCog(commands.Cog, name="보드"):
         await interaction.response.send_message(embed=ui.board_embed(state))
 
     @app_commands.command(
-        name=i18n.command_name("board-open", "보드열기"),
+        name=i18n.command_name("board-paint", "보드칠하기"),
         description=i18n.description(
-            "Open the board with crayons.", "크레용을 써서 보드 이용권을 삽니다."
+            "Paint the next board tile with a crayon.",
+            "크레용으로 다음 보드 칸을 칠합니다.",
         ),
     )
-    @app_commands.describe(quantity="살 이용권 수 (1~5장)")
-    @app_commands.checks.cooldown(3, 5.0, key=lambda i: (i.guild_id, i.user.id))
-    async def open_board(
-        self,
-        interaction: discord.Interaction,
-        quantity: app_commands.Range[int, 1, 5] = 1,
-    ) -> None:
+    @app_commands.checks.cooldown(5, 10.0, key=lambda i: (i.guild_id, i.user.id))
+    async def paint(self, interaction: discord.Interaction) -> None:
         unlimited = access.has_unlimited_currency(interaction.user)
         try:
-            state = await self.bot.db.buy_board_ticket(
-                interaction.user.id, quantity, unlimited=unlimited
+            state, node = await self.bot.db.paint_board(
+                interaction.user.id, unlimited=unlimited
             )
+        except db.BoardComplete:
+            await interaction.response.send_message(
+                "이 관문은 이미 다 칠했어요. `/보드관문`으로 다음 관문을 열어 주세요.",
+                ephemeral=True,
+            )
+            return
         except db.InsufficientFunds as error:
             await interaction.response.send_message(
                 f"크레용이 부족해요. 필요 **{error.required:,}** · 보유 **{error.owned:,}**",
                 ephemeral=True,
             )
             return
-
-        embed = discord.Embed(
-            title="보드 열기",
-            description=(
-                f"이용권 **{quantity}장**을 샀어요 · "
-                f"크레용 {ui.format_number(economy.BOARD_ENTRY_COST['crayon'] * quantity)} 사용\n"
-                f"보유 이용권 **{state['tickets']}장** · `/보드굴리기`로 주사위를 굴려요."
-            ),
-            colour=0x9B8CFF,
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.response.send_message(embed=ui.board_paint_embed(state, node))
 
     @app_commands.command(
-        name=i18n.command_name("board-roll", "보드굴리기"),
+        name=i18n.command_name("board-gate", "보드관문"),
         description=i18n.description(
-            "Roll the dice on the crayon board.", "이용권 1장으로 주사위를 굴려 보드를 진행합니다."
+            "Open the next gate of the board.",
+            "현재 관문을 다 칠한 뒤 다음 관문을 엽니다.",
         ),
     )
-    @app_commands.checks.cooldown(3, 5.0, key=lambda i: (i.guild_id, i.user.id))
-    async def roll(self, interaction: discord.Interaction) -> None:
+    async def gate(self, interaction: discord.Interaction) -> None:
+        unlimited = access.has_unlimited_currency(interaction.user)
         try:
-            result = await self.bot.db.roll_board(interaction.user.id)
-        except db.BoardTicketMissing:
+            state, gate, cost = await self.bot.db.open_board_gate(
+                interaction.user.id, unlimited=unlimited
+            )
+        except db.BoardGateLocked:
             await interaction.response.send_message(
-                "보드 이용권이 없어요. `/보드열기`로 크레용을 써서 먼저 열어 주세요.",
+                "아직 현재 관문을 다 칠하지 않았어요. `/보드칠하기`로 칸을 먼저 채워 주세요.",
                 ephemeral=True,
             )
             return
-        await interaction.response.send_message(embed=ui.board_roll_embed(result))
+        except db.BoardComplete:
+            await interaction.response.send_message(
+                "마지막 관문까지 완성했어요! 🎉", ephemeral=True
+            )
+            return
+        except db.InsufficientFunds as error:
+            await interaction.response.send_message(
+                f"재료가 부족해요. {error.currency} 필요 **{error.required:,}** · "
+                f"보유 **{error.owned:,}**",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            embed=ui.board_gate_embed(state, gate, cost)
+        )
 
 
 async def setup(bot: "TrickcalBot") -> None:

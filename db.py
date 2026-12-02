@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -55,12 +55,16 @@ CREATE TABLE IF NOT EXISTS dishes (
 """
 
 BOARD_SCHEMA = """
-CREATE TABLE IF NOT EXISTS boards (
-    user_id    INTEGER PRIMARY KEY,
-    position   INTEGER NOT NULL DEFAULT 0,
-    laps       INTEGER NOT NULL DEFAULT 0,
-    tickets    INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS board_paints (
+    character_id INTEGER NOT NULL,
+    node_key     TEXT NOT NULL,
+    painted_at   INTEGER NOT NULL,
+    PRIMARY KEY (character_id, node_key)
+);
+
+CREATE TABLE IF NOT EXISTS board_gates (
+    character_id INTEGER PRIMARY KEY,
+    gate         INTEGER NOT NULL DEFAULT 1
 );
 """
 
@@ -262,8 +266,12 @@ class GardenFull(Exception):
     """정원 밭이 모두 찼을 때."""
 
 
-class BoardTicketMissing(Exception):
-    """보드 이용권이 없을 때."""
+class BoardComplete(Exception):
+    """보드의 칸을 이미 다 칠했을 때."""
+
+
+class BoardGateLocked(Exception):
+    """앞 관문을 아직 다 칠하지 않았을 때."""
 
 
 class InvalidTransfer(Exception):
@@ -338,6 +346,7 @@ class Database:
         self.conn.executescript(GARDEN_SCHEMA)
         self.conn.executescript(BANQUET_SCHEMA)
         self.conn.executescript(BOARD_SCHEMA)
+        self.conn.execute("DROP TABLE IF EXISTS boards")
 
         user_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "active_character_id" not in user_columns:
@@ -1456,127 +1465,120 @@ class Database:
             raise
         return harvested
 
-    # ------------------------------------------------------------------ 크레용 보드
+    # ------------------------------------------------------------------ 사도 보드
 
     async def board_state(self, user_id: int) -> dict[str, Any]:
         return await self._run(self._board_state_sync, user_id)
 
     def _board_state_sync(self, user_id: int) -> dict[str, Any]:
-        self._ensure_user(user_id)
+        character = self._ensure_character(user_id)
         self.conn.execute(
-            "INSERT OR IGNORE INTO boards (user_id, updated_at) VALUES (?, ?)",
-            (user_id, int(time.time())),
+            "INSERT OR IGNORE INTO board_gates (character_id, gate) VALUES (?, 1)",
+            (character["id"],),
         )
-        row = self.conn.execute("SELECT * FROM boards WHERE user_id = ?", (user_id,)).fetchone()
-        return dict(row)
+        gate = self.conn.execute(
+            "SELECT gate FROM board_gates WHERE character_id = ?", (character["id"],)
+        ).fetchone()["gate"]
+        own = {
+            row["node_key"]
+            for row in self.conn.execute(
+                "SELECT node_key FROM board_paints WHERE character_id = ?",
+                (character["id"],),
+            )
+        }
+        # 같은 유저의 다른 사도가 칠한 상급·특수 칸도 함께 적용된다.
+        shared = {
+            row["node_key"]
+            for row in self.conn.execute(
+                "SELECT DISTINCT paints.node_key FROM board_paints AS paints "
+                "JOIN characters ON characters.id = paints.character_id "
+                "WHERE characters.user_id = ? AND paints.character_id != ?",
+                (user_id, character["id"]),
+            )
+        }
+        next_node = next(
+            (
+                node
+                for node in economy.board_nodes(gate)
+                if node.key not in own
+            ),
+            None,
+        )
+        stats = economy.board_totals(own, shared)
+        return {
+            "character": character,
+            "gate": gate,
+            "own": own,
+            "gate_painted": sum(
+                1 for node in economy.board_nodes(gate) if node.key in own
+            ),
+            "gate_total": len(economy.board_nodes(gate)),
+            "next": next_node,
+            "next_cost": economy.board_node_cost(next_node) if next_node else None,
+            "gate_complete": next_node is None,
+            "stats": stats,
+            "power": economy.board_power(stats),
+            "max_gate": economy.BOARD_MAX_GATE,
+        }
 
-    async def buy_board_ticket(
-        self, user_id: int, quantity: int = 1, unlimited: bool = False
-    ) -> dict[str, Any]:
-        return await self._run(self._buy_board_ticket_sync, user_id, quantity, unlimited)
+    async def paint_board(
+        self, user_id: int, unlimited: bool = False
+    ) -> tuple[dict[str, Any], economy.BoardNode]:
+        return await self._run(self._paint_board_sync, user_id, unlimited)
 
-    def _buy_board_ticket_sync(
-        self, user_id: int, quantity: int, unlimited: bool
-    ) -> dict[str, Any]:
-        count = max(1, min(quantity, economy.BOARD_TICKET_MAX))
-        self._board_state_sync(user_id)
+    def _paint_board_sync(
+        self, user_id: int, unlimited: bool
+    ) -> tuple[dict[str, Any], economy.BoardNode]:
+        state = self._board_state_sync(user_id)
+        node = state["next"]
+        if node is None:
+            raise BoardComplete
+        cost = economy.board_node_cost(node)
         self._tx_begin()
         try:
             if not unlimited:
                 user = self._fetch_user(user_id)
-                costs = {
-                    currency: amount * count
-                    for currency, amount in economy.BOARD_ENTRY_COST.items()
-                }
-                self._spend_in_tx(user, costs, "board_ticket", f"보드 이용권 {count}장")
+                self._spend_in_tx(user, {"crayon": cost}, "board_paint", node.key)
             self.conn.execute(
-                "UPDATE boards SET tickets = tickets + ?, updated_at = ? WHERE user_id = ?",
-                (count, int(time.time()), user_id),
+                "INSERT OR IGNORE INTO board_paints (character_id, node_key, painted_at) "
+                "VALUES (?, ?, ?)",
+                (state["character"]["id"], node.key, int(time.time())),
             )
             self._commit()
         except BaseException:
             self._rollback()
             raise
-        return self._board_state_sync(user_id)
+        return self._board_state_sync(user_id), node
 
-    async def roll_board(
-        self, user_id: int, rng: Callable[[], int] | None = None
-    ) -> dict[str, Any]:
-        return await self._run(
-            self._roll_board_sync,
-            user_id,
-            rng or (lambda: random.randint(economy.BOARD_DICE_MIN, economy.BOARD_DICE_MAX)),
-        )
+    async def open_board_gate(
+        self, user_id: int, unlimited: bool = False
+    ) -> tuple[dict[str, Any], int, dict[str, int]]:
+        return await self._run(self._open_board_gate_sync, user_id, unlimited)
 
-    def _roll_board_sync(self, user_id: int, rng: Callable[[], int]) -> dict[str, Any]:
-        self._board_state_sync(user_id)
-        dish_key: str | None = None
+    def _open_board_gate_sync(
+        self, user_id: int, unlimited: bool
+    ) -> tuple[dict[str, Any], int, dict[str, int]]:
+        state = self._board_state_sync(user_id)
+        gate = state["gate"]
+        if gate >= economy.BOARD_MAX_GATE and state["gate_complete"]:
+            raise BoardComplete
+        if not state["gate_complete"]:
+            raise BoardGateLocked
+        cost = dict(economy.BOARD_GATE_COSTS[gate + 1])
         self._tx_begin()
         try:
-            state = self.conn.execute(
-                "SELECT * FROM boards WHERE user_id = ?", (user_id,)
-            ).fetchone()
-            if state["tickets"] <= 0:
-                raise BoardTicketMissing
-
-            roll = max(economy.BOARD_DICE_MIN, min(economy.BOARD_DICE_MAX, int(rng())))
-            position, laps = economy.board_move(state["position"], roll)
-            tile = economy.board_tile(position)
-
-            hops = 0
-            while tile.kind == "move" and hops < 3:
-                position, extra_laps = economy.board_move(position, tile.amount)
-                laps += extra_laps
-                tile = economy.board_tile(position)
-                hops += 1
-
-            tile_rewards: dict[str, int] = {}
-            if tile.kind == "currency" and tile.currency:
-                tile_rewards[tile.currency] = tile.amount
-            elif tile.kind == "dish":
-                dish = random.choice(economy.DISHES)
-                dish_key = dish.key
-                self.conn.execute(
-                    "INSERT INTO dishes (user_id, dish_key, quantity) VALUES (?, ?, 1) "
-                    "ON CONFLICT(user_id, dish_key) DO UPDATE SET quantity = quantity + 1",
-                    (user_id, dish.key),
-                )
-
-            lap_rewards = (
-                {
-                    currency: amount * laps
-                    for currency, amount in economy.BOARD_LAP_REWARD.items()
-                }
-                if laps
-                else {}
-            )
-            total = dict(tile_rewards)
-            for currency, amount in lap_rewards.items():
-                total[currency] = total.get(currency, 0) + amount
-            if total:
-                self._grant_in_tx(user_id, total, "board", f"보드 {roll}칸")
-
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(user, cost, "board_gate", f"{gate + 1}관문")
             self.conn.execute(
-                "UPDATE boards SET position = ?, laps = laps + ?, tickets = tickets - 1, "
-                "updated_at = ? WHERE user_id = ?",
-                (position, laps, int(time.time()), user_id),
+                "UPDATE board_gates SET gate = ? WHERE character_id = ?",
+                (gate + 1, state["character"]["id"]),
             )
             self._commit()
         except BaseException:
             self._rollback()
             raise
-
-        return {
-            "roll": roll,
-            "position": position,
-            "laps": laps,
-            "tile": tile,
-            "dish_key": dish_key,
-            "rewards": total,
-            "tile_rewards": tile_rewards,
-            "lap_rewards": lap_rewards,
-            "state": self._board_state_sync(user_id),
-        }
+        return self._board_state_sync(user_id), gate + 1, cost
 
     async def backup(self, directory: str, keep: int) -> str:
         return await self._run(self._backup_sync, directory, keep)
