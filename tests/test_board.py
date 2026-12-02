@@ -37,6 +37,14 @@ class BoardRulesTest(unittest.TestCase):
         self.assertEqual(totals["crit"]["total"], 8)
         self.assertEqual(economy.board_power(totals), 8)
 
+    def test_bonus_from_power(self) -> None:
+        self.assertEqual(economy.board_bonus_pct(0), 0)
+        self.assertEqual(economy.board_bonus_pct(9), 0)
+        self.assertEqual(economy.board_bonus_pct(55), 5)
+        self.assertEqual(economy.board_bonus_pct(10_000), economy.BOARD_BONUS_CAP_PCT)
+        self.assertEqual(economy.apply_board_bonus(100, 55), 105)
+        self.assertEqual(economy.apply_board_bonus(0, 55), 0)
+
     def test_special_applies_to_other_characters(self) -> None:
         totals = economy.board_totals(set(), {"g1-8"})
         self.assertEqual(totals["crit_dmg_res"]["pct"], 8)
@@ -93,6 +101,30 @@ class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["gate"], 2)
         self.assertEqual(state["next"].key, "g2-1")
         self.assertEqual(state["next_cost"], 20)
+
+    async def test_board_power_matches_state(self) -> None:
+        for _ in range(3):
+            await self.db.paint_board(1, unlimited=True)
+        state = await self.db.board_state(1)
+        self.assertGreater(state["power"], 0)
+        self.assertEqual(await self.db.board_power(1), state["power"])
+
+    async def test_garden_harvest_gets_board_bonus(self) -> None:
+        for _ in range(5):
+            await self.db.paint_board(1, unlimited=True)
+        power = await self.db.board_power(1)
+        bonus = economy.board_bonus_pct(power)
+        self.assertGreater(bonus, 0)
+        await self.db.add_currency(1, "gold", 1000)
+        await self.db.plant_crop(1, "moka")
+        self.db.conn.execute("UPDATE garden_plots SET planted_at = 0 WHERE user_id = 1")
+        harvested = await self.db.harvest_garden(1, rng=lambda: 0.5)
+        self.assertEqual(len(harvested), 1)
+        crop = economy.GARDEN_BY_KEY["moka"]
+        self.assertEqual(
+            harvested[0]["amount"], economy.apply_board_bonus(crop.yield_amount, power)
+        )
+        self.assertEqual(harvested[0]["bonus"], bonus)
 
     async def test_shared_grades_apply_to_other_characters(self) -> None:
         for _ in range(5):

@@ -75,6 +75,8 @@ class DungeonCog(commands.Cog, name="던전"):
             return
 
         guild_id, user_id = key
+        power = await self.bot.db.board_power(user_id)
+        amount = economy.apply_board_bonus(amount, power)
         await self.bot.db.add_currency(
             user_id, dungeon.currency, amount, kind="dungeon", detail=dungeon.name
         )

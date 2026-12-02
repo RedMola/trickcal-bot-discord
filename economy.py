@@ -457,3 +457,19 @@ def board_totals(own: set[str], shared: set[str]) -> dict[str, dict[str, int]]:
 def board_power(totals: dict[str, dict[str, int]]) -> int:
     """스탯 합계로 계산한 전투력."""
     return sum(entry["total"] for entry in totals.values())
+
+
+BOARD_POWER_PER_PERCENT: Final[int] = 10
+BOARD_BONUS_CAP_PCT: Final[int] = 15
+
+
+def board_bonus_pct(power: int) -> int:
+    """보드 전투력으로 얻는 보상 보너스(%)."""
+    return min(max(power, 0) // BOARD_POWER_PER_PERCENT, BOARD_BONUS_CAP_PCT)
+
+
+def apply_board_bonus(amount: int, power: int) -> int:
+    """던전·정원 보상에 보드 보너스를 적용한다."""
+    if amount <= 0:
+        return 0
+    return amount * (100 + board_bonus_pct(power)) // 100

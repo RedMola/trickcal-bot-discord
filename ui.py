@@ -113,6 +113,15 @@ def profile_embed(
     user = profile["user"]
     character = profile["character"]
     embed = wallet_embed(user, character, title=title, unlimited=unlimited)
+    power = profile.get("power", 0)
+    embed.add_field(
+        name="사도 보드",
+        value=(
+            f"전투력 **{format_number(power)}** · "
+            f"던전·정원 보상 +{economy.board_bonus_pct(power)}%"
+        ),
+        inline=False,
+    )
     others = [c for c in profile["characters"] if c["id"] != character["id"]]
     if others:
         embed.add_field(
@@ -369,6 +378,9 @@ def garden_harvest_embed(harvested: list[dict[str, Any]]) -> discord.Embed:
         emoji = crop.emoji if crop else "\U0001F33E"
         unit = economy.CURRENCY_NAMES.get(entry["currency"], entry["currency"])
         suffix = " · 두 배!" if entry["lucky"] else ""
+        bonus = entry.get("bonus", 0)
+        if bonus:
+            suffix += f" · 보드 +{bonus}%"
         lines.append(f"{emoji} {name} → {unit} **{format_number(entry['amount'])}**{suffix}")
     embed.description = "\n".join(lines)
     return embed
@@ -435,7 +447,8 @@ def board_embed(state: dict[str, Any]) -> discord.Embed:
         title=f"보드 · {character['name']}",
         description=(
             f"{gate}관문 · **{state['gate_painted']}/{state['gate_total']}** 칸 · "
-            f"전투력 **{format_number(state['power'])}**"
+            f"전투력 **{format_number(state['power'])}** · "
+            f"보상 +{economy.board_bonus_pct(state['power'])}%"
         ),
         colour=0x9B8CFF,
     )

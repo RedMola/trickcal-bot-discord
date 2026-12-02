@@ -569,7 +569,14 @@ class Database:
             )
         ]
         user["active_character_id"] = character["id"]
-        return {"user": user, "character": character, "characters": characters}
+        power = self._board_state_sync(user_id)["power"]
+        return {
+            "user": user,
+            "character": character,
+            "characters": characters,
+            "power": power,
+            "bonus_pct": economy.board_bonus_pct(power),
+        }
 
     def _list_characters_sync(self, user_id: int) -> list[dict[str, Any]]:
         self._ensure_user(user_id)
@@ -1432,6 +1439,8 @@ class Database:
         now = int(time.time())
         harvested: list[dict[str, Any]] = []
         self._ensure_user(user_id)
+        power = self._board_power_sync(user_id)
+        bonus = economy.board_bonus_pct(power)
         self._tx_begin()
         try:
             for row in rows:
@@ -1444,7 +1453,8 @@ class Database:
                     continue
                 if not economy.crop_is_ready(crop, row["planted_at"], now):
                     continue
-                amount, lucky = economy.crop_harvest(crop, rng())
+                base, lucky = economy.crop_harvest(crop, rng())
+                amount = economy.apply_board_bonus(base, power)
                 self.conn.execute(
                     "DELETE FROM garden_plots WHERE user_id = ? AND slot = ?",
                     (user_id, row["slot"]),
@@ -1456,6 +1466,8 @@ class Database:
                         "crop_key": crop.key,
                         "currency": crop.currency,
                         "amount": amount,
+                        "base": base,
+                        "bonus": bonus,
                         "lucky": lucky,
                     }
                 )
@@ -1520,6 +1532,12 @@ class Database:
             "power": economy.board_power(stats),
             "max_gate": economy.BOARD_MAX_GATE,
         }
+
+    async def board_power(self, user_id: int) -> int:
+        return await self._run(self._board_power_sync, user_id)
+
+    def _board_power_sync(self, user_id: int) -> int:
+        return self._board_state_sync(user_id)["power"]
 
     async def paint_board(
         self, user_id: int, unlimited: bool = False
