@@ -259,3 +259,39 @@ def audit_embed(rows: list[dict[str, Any]]) -> discord.Embed:
         for row in rows
     )
     return embed
+
+
+def dungeon_embed(rows: list[dict[str, Any]]) -> discord.Embed:
+    """던전 음성 채널 설정과 보상 안내."""
+    minutes = economy.DUNGEON_TICK_SECONDS // 60
+    embed = discord.Embed(
+        title="던전 음성 채널 보상",
+        description=(
+            f"입장하면 {economy.CURRENCY_NAMES[economy.DUNGEON_ENTRY_CURRENCY]} "
+            f"**{economy.DUNGEON_ENTRY_AMOUNT}** 지급 "
+            f"(쿨다운 {economy.DUNGEON_ENTRY_COOLDOWN_SECONDS // 60}분)\n"
+            f"채널에 머무는 동안 {minutes}분마다 아래 재화를 받아요."
+        ),
+        colour=0x8AC6D1,
+    )
+    if not rows:
+        embed.add_field(
+            name="설정된 채널 없음",
+            value="관리자가 `/던전설정`으로 음성 채널을 등록하면 동작합니다.",
+            inline=False,
+        )
+        return embed
+
+    for row in rows:
+        dungeon = economy.DUNGEON_BY_KEY.get(row["dungeon_key"])
+        if dungeon is None:
+            continue
+        embed.add_field(
+            name=f"{dungeon.name} · <#{row['channel_id']}>",
+            value=(
+                f"{economy.CURRENCY_NAMES[dungeon.currency]} "
+                f"**{dungeon.per_tick}** / {minutes}분"
+            ),
+            inline=False,
+        )
+    return embed

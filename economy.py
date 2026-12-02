@@ -10,7 +10,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Final
 
 # ---------------------------------------------------------------- 재화
-CURRENCIES: Final[tuple[str, ...]] = ("gold", "crayon", "eleif", "macaron", "shukaron")
+CURRENCIES: Final[tuple[str, ...]] = (
+    "gold",
+    "crayon",
+    "eleif",
+    "macaron",
+    "shukaron",
+    "apostle",
+    "marshmallow",
+)
 
 CURRENCY_NAMES: Final[dict[str, str]] = {
     "gold": "골드",
@@ -18,6 +26,8 @@ CURRENCY_NAMES: Final[dict[str, str]] = {
     "eleif": "엘리프",
     "macaron": "모카롱",
     "shukaron": "슈카롱",
+    "apostle": "사도 증명서",
+    "marshmallow": "마시멜로",
 }
 
 STARTING_BALANCE: Final[dict[str, int]] = {
@@ -26,6 +36,8 @@ STARTING_BALANCE: Final[dict[str, int]] = {
     "eleif": 0,
     "macaron": 0,
     "shukaron": 0,
+    "apostle": 0,
+    "marshmallow": 0,
 }
 
 # ---------------------------------------------------------------- 권한
@@ -172,3 +184,35 @@ def day_key(
 
 def _clamp_star(star: int) -> int:
     return max(1, min(star, MAX_STAR))
+
+
+# ---------------------------------------------------------------- 던전 음성 채널
+@dataclass(frozen=True)
+class Dungeon:
+    key: str
+    name: str
+    currency: str
+    per_tick: int
+
+
+DUNGEON_TICK_SECONDS: Final[int] = 600  # 10분마다 정산
+DUNGEON_ENTRY_CURRENCY: Final[str] = "eleif"
+DUNGEON_ENTRY_AMOUNT: Final[int] = 10
+DUNGEON_ENTRY_COOLDOWN_SECONDS: Final[int] = 3600
+
+DUNGEONS: Final[tuple[Dungeon, ...]] = (
+    Dungeon("bakery", "비밀의 베이커리", "macaron", 5),
+    Dungeon("gta", "GTA", "gold", 150),
+    Dungeon("getchu", "겟츄크레용", "crayon", 8),
+    Dungeon("clone", "클론 팩토리", "apostle", 1),
+    Dungeon("sugarfree", "슈가 프리", "marshmallow", 3),
+)
+DUNGEON_BY_KEY: Final[dict[str, Dungeon]] = {dungeon.key: dungeon for dungeon in DUNGEONS}
+
+
+def dungeon_reward(elapsed_seconds: float, per_tick: int) -> tuple[int, float]:
+    """체류 시간에서 지급할 개수와 남은 초를 계산한다."""
+    if elapsed_seconds <= 0 or per_tick <= 0:
+        return 0, max(elapsed_seconds, 0.0)
+    ticks = int(elapsed_seconds // DUNGEON_TICK_SECONDS)
+    return ticks * per_tick, elapsed_seconds - ticks * DUNGEON_TICK_SECONDS

@@ -15,6 +15,7 @@ EXTENSIONS = (
     "cogs.social",
     "cogs.admin",
     "cogs.leveling",
+    "cogs.dungeon",
 )
 
 

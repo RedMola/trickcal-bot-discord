@@ -222,6 +222,43 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         rows = {row["user_id"]: row for row in await self.db.active_characters()}
         self.assertEqual(rows[1]["star"], 2)
 
+    async def test_dungeon_channel_config(self) -> None:
+        await self.db.set_dungeon_channel(101, 201, "gta")
+        await self.db.set_dungeon_channel(101, 202, "clone")
+        rows = {
+            row["channel_id"]: row["dungeon_key"]
+            for row in await self.db.get_dungeon_channels(101)
+        }
+        self.assertEqual(rows, {201: "gta", 202: "clone"})
+
+        await self.db.set_dungeon_channel(101, 201, "sugarfree")
+        rows = {
+            row["channel_id"]: row["dungeon_key"]
+            for row in await self.db.get_dungeon_channels(101)
+        }
+        self.assertEqual(rows[201], "sugarfree")
+
+        await self.db.remove_dungeon_channel(101, 201)
+        self.assertEqual(
+            [row["channel_id"] for row in await self.db.get_dungeon_channels(101)], [202]
+        )
+        with self.assertRaises(ValueError):
+            await self.db.set_dungeon_channel(101, 203, "unknown")
+
+    async def test_dungeon_entry_cooldown(self) -> None:
+        self.assertTrue(await self.db.claim_dungeon_entry(1, 101))
+        self.assertFalse(await self.db.claim_dungeon_entry(1, 101))
+        self.assertTrue(await self.db.claim_dungeon_entry(2, 101))
+
+    async def test_new_currencies(self) -> None:
+        user = await self.db.get_user(1)
+        self.assertEqual(user["apostle"], 0)
+        self.assertEqual(user["marshmallow"], 0)
+        user = await self.db.add_currency(1, "apostle", 3, detail="test")
+        self.assertEqual(user["apostle"], 3)
+        user = await self.db.add_currency(1, "marshmallow", 2, detail="test")
+        self.assertEqual(user["marshmallow"], 2)
+
     async def test_guild_settings_round_trip(self) -> None:
         empty = await self.db.get_guild_settings(777)
         self.assertIsNone(empty["xp_cooldown"])
@@ -303,6 +340,8 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         try:
             profile = await legacy_db.get_profile(55)
             self.assertEqual(profile["user"]["gold"], 100)
+            self.assertEqual(profile["user"]["apostle"], 0)
+            self.assertEqual(profile["user"]["marshmallow"], 0)
             self.assertEqual(profile["character"]["level"], 12)
             self.assertEqual(profile["character"]["xp"], 34)
             self.assertEqual(profile["character"]["star"], 3)

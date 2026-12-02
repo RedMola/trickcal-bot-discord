@@ -16,7 +16,23 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+DUNGEON_SCHEMA = """
+CREATE TABLE IF NOT EXISTS dungeon_channels (
+    guild_id    INTEGER NOT NULL,
+    channel_id  INTEGER NOT NULL,
+    dungeon_key TEXT NOT NULL,
+    PRIMARY KEY (guild_id, channel_id)
+);
+
+CREATE TABLE IF NOT EXISTS dungeon_entries (
+    user_id  INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    last_at  INTEGER NOT NULL,
+    PRIMARY KEY (user_id, guild_id)
+);
+"""
 
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -26,6 +42,8 @@ CREATE TABLE IF NOT EXISTS users (
     eleif               INTEGER NOT NULL DEFAULT 0,
     macaron             INTEGER NOT NULL DEFAULT 0,
     shukaron            INTEGER NOT NULL DEFAULT 0,
+    apostle             INTEGER NOT NULL DEFAULT 0,
+    marshmallow         INTEGER NOT NULL DEFAULT 0,
     active_character_id INTEGER,
     created_at          INTEGER NOT NULL DEFAULT (unixepoch())
 );
@@ -267,10 +285,18 @@ class Database:
 
     def _migrate_sync(self) -> None:
         self.conn.executescript(BASE_SCHEMA)
+        self.conn.executescript(DUNGEON_SCHEMA)
 
         user_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "active_character_id" not in user_columns:
             self.conn.execute("ALTER TABLE users ADD COLUMN active_character_id INTEGER")
+
+        # v2 -> v3: 던전 재화 2종 추가
+        for column in ("apostle", "marshmallow"):
+            if column not in user_columns:
+                self.conn.execute(
+                    f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                )
 
         shop_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(shop_items)")}
         for column in ("stock", "per_user_limit", "available_until"):
@@ -1054,6 +1080,63 @@ class Database:
 
     async def update_guild_settings(self, guild_id: int, **fields: Any) -> dict[str, Any]:
         return await self._run(self._update_guild_settings_sync, guild_id, fields)
+
+    async def get_dungeon_channels(self, guild_id: int) -> list[dict[str, Any]]:
+        return await self._run(self._get_dungeon_channels_sync, guild_id)
+
+    def _get_dungeon_channels_sync(self, guild_id: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT channel_id, dungeon_key FROM dungeon_channels WHERE guild_id = ?",
+            (guild_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    async def set_dungeon_channel(
+        self, guild_id: int, channel_id: int, dungeon_key: str
+    ) -> None:
+        await self._run(self._set_dungeon_channel_sync, guild_id, channel_id, dungeon_key)
+
+    def _set_dungeon_channel_sync(
+        self, guild_id: int, channel_id: int, dungeon_key: str
+    ) -> None:
+        if dungeon_key not in economy.DUNGEON_BY_KEY:
+            raise ValueError(f"unknown dungeon: {dungeon_key}")
+        self.conn.execute(
+            "INSERT INTO dungeon_channels (guild_id, channel_id, dungeon_key) "
+            "VALUES (?, ?, ?) ON CONFLICT(guild_id, channel_id) "
+            "DO UPDATE SET dungeon_key = excluded.dungeon_key",
+            (guild_id, channel_id, dungeon_key),
+        )
+        self.conn.commit()
+
+    async def remove_dungeon_channel(self, guild_id: int, channel_id: int) -> None:
+        await self._run(self._remove_dungeon_channel_sync, guild_id, channel_id)
+
+    def _remove_dungeon_channel_sync(self, guild_id: int, channel_id: int) -> None:
+        self.conn.execute(
+            "DELETE FROM dungeon_channels WHERE guild_id = ? AND channel_id = ?",
+            (guild_id, channel_id),
+        )
+        self.conn.commit()
+
+    async def claim_dungeon_entry(self, user_id: int, guild_id: int) -> bool:
+        return await self._run(self._claim_dungeon_entry_sync, user_id, guild_id)
+
+    def _claim_dungeon_entry_sync(self, user_id: int, guild_id: int) -> bool:
+        now = int(time.time())
+        row = self.conn.execute(
+            "SELECT last_at FROM dungeon_entries WHERE user_id = ? AND guild_id = ?",
+            (user_id, guild_id),
+        ).fetchone()
+        if row is not None and now - row["last_at"] < economy.DUNGEON_ENTRY_COOLDOWN_SECONDS:
+            return False
+        self.conn.execute(
+            "INSERT INTO dungeon_entries (user_id, guild_id, last_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id, guild_id) DO UPDATE SET last_at = excluded.last_at",
+            (user_id, guild_id, now),
+        )
+        self.conn.commit()
+        return True
 
     async def backup(self, directory: str, keep: int) -> str:
         return await self._run(self._backup_sync, directory, keep)
