@@ -104,6 +104,21 @@ class SocialCog(commands.Cog, name="소셜"):
         embed.set_footer(text="자세한 내용은 README 또는 /시작 을 다시 불러 보세요")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @app_commands.command(
+        name=i18n.command_name("ping", "핑"),
+        description=i18n.description(
+            "Check the bot's connection and latency.", "봇의 연결 상태와 지연 시간을 확인합니다."
+        ),
+    )
+    async def ping(self, interaction: discord.Interaction) -> None:
+        latency_ms = round(self.bot.latency * 1000)
+        embed = discord.Embed(
+            title="핑",
+            description=f"봇이 정상적으로 연결되어 있어요. 🏓\n지연 시간: **{latency_ms}ms**",
+            colour=0x8AC6D1,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
 
 async def setup(bot: "TrickcalBot") -> None:
     await bot.add_cog(SocialCog(bot))
