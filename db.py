@@ -298,6 +298,15 @@ class AttendanceAlreadyClaimed(Exception):
     """오늘 출석을 이미 했을 때."""
 
 
+def _shared_paints(paints: dict[int, set[str]], character_id: int) -> set[str]:
+    """같은 유저의 다른 사도가 칠한 칸."""
+    shared: set[str] = set()
+    for other_id, keys in paints.items():
+        if other_id != character_id:
+            shared |= keys
+    return shared
+
+
 class Database:
     def __init__(self, path: str | Path) -> None:
         self._path = str(path)
@@ -1491,40 +1500,17 @@ class Database:
         gate = self.conn.execute(
             "SELECT gate FROM board_gates WHERE character_id = ?", (character["id"],)
         ).fetchone()["gate"]
-        own = {
-            row["node_key"]
-            for row in self.conn.execute(
-                "SELECT node_key FROM board_paints WHERE character_id = ?",
-                (character["id"],),
-            )
-        }
-        # 같은 유저의 다른 사도가 칠한 상급·특수 칸도 함께 적용된다.
-        shared = {
-            row["node_key"]
-            for row in self.conn.execute(
-                "SELECT DISTINCT paints.node_key FROM board_paints AS paints "
-                "JOIN characters ON characters.id = paints.character_id "
-                "WHERE characters.user_id = ? AND paints.character_id != ?",
-                (user_id, character["id"]),
-            )
-        }
-        next_node = next(
-            (
-                node
-                for node in economy.board_nodes(gate)
-                if node.key not in own
-            ),
-            None,
-        )
-        stats = economy.board_totals(own, shared)
+        paints = self._board_paint_map_sync(user_id).get(user_id, {})
+        own = paints.get(character["id"], set())
+        nodes = economy.board_nodes(gate)
+        next_node = next((node for node in nodes if node.key not in own), None)
+        stats = economy.board_totals(own, _shared_paints(paints, character["id"]))
         return {
             "character": character,
             "gate": gate,
             "own": own,
-            "gate_painted": sum(
-                1 for node in economy.board_nodes(gate) if node.key in own
-            ),
-            "gate_total": len(economy.board_nodes(gate)),
+            "gate_painted": sum(1 for node in nodes if node.key in own),
+            "gate_total": len(nodes),
             "next": next_node,
             "next_cost": economy.board_node_cost(next_node) if next_node else None,
             "gate_complete": next_node is None,
@@ -1533,129 +1519,80 @@ class Database:
             "max_gate": economy.BOARD_MAX_GATE,
         }
 
-    async def board_ranking(self, limit: int = 10) -> list[dict[str, Any]]:
-        return await self._run(self._board_ranking_sync, max(1, min(limit, 25)))
-
-    def _board_ranking_sync(self, limit: int) -> list[dict[str, Any]]:
-        return self._board_scores_sync()[:limit]
-
-    async def board_rank(self, user_id: int) -> dict[str, Any]:
-        return await self._run(self._board_rank_sync, user_id)
-
-    def _board_rank_sync(self, user_id: int) -> dict[str, Any]:
-        scores = self._board_scores_sync()
-        for index, row in enumerate(scores, start=1):
-            if row["user_id"] == user_id:
-                return {**row, "rank": index, "total": len(scores)}
-        return {"rank": None, "total": len(scores), "power": 0, "painted": 0, "gate": 1}
-
-    def _board_scores_sync(self) -> list[dict[str, Any]]:
-        """대표 사도의 보드 전투력으로 유저 순위를 매긴다."""
-        users = self.conn.execute(
-            "SELECT u.user_id, c.id AS character_id, c.name FROM users u "
-            "JOIN characters c ON c.id = u.active_character_id"
-        ).fetchall()
-        paints: dict[int, dict[int, set[str]]] = {}
-        for row in self.conn.execute(
-            "SELECT paints.character_id, paints.node_key, characters.user_id "
+    def _board_paint_map_sync(
+        self, user_id: int | None = None
+    ) -> dict[int, dict[int, set[str]]]:
+        """유저 -> 사도 -> 칠한 칸. user_id 를 주면 그 유저만 모은다."""
+        sql = (
+            "SELECT characters.user_id, paints.character_id, paints.node_key "
             "FROM board_paints AS paints "
             "JOIN characters ON characters.id = paints.character_id"
-        ):
+        )
+        params: tuple[Any, ...] = ()
+        if user_id is not None:
+            sql += " WHERE characters.user_id = ?"
+            params = (user_id,)
+        paints: dict[int, dict[int, set[str]]] = {}
+        for row in self.conn.execute(sql, params):
             paints.setdefault(row["user_id"], {}).setdefault(row["character_id"], set()).add(
                 row["node_key"]
             )
-        gates = {
-            row["character_id"]: row["gate"]
-            for row in self.conn.execute("SELECT character_id, gate FROM board_gates")
-        }
-
-        scores: list[dict[str, Any]] = []
-        for user in users:
-            own_map = paints.get(user["user_id"], {})
-            own = own_map.get(user["character_id"], set())
-            if not own:
-                continue
-            shared: set[str] = set()
-            for character_id, keys in own_map.items():
-                if character_id != user["character_id"]:
-                    shared |= keys
-            power = economy.board_power(economy.board_totals(own, shared))
-            scores.append(
-                {
-                    "user_id": user["user_id"],
-                    "name": user["name"],
-                    "power": power,
-                    "gate": gates.get(user["character_id"], 1),
-                    "painted": len(own),
-                }
-            )
-        scores.sort(key=lambda row: (-row["power"], row["user_id"]))
-        return scores
-
-    async def board_ranking(self, limit: int = 10) -> list[dict[str, Any]]:
-        return await self._run(self._board_ranking_sync, max(1, min(limit, 25)))
-
-    def _board_ranking_sync(self, limit: int) -> list[dict[str, Any]]:
-        return self._board_scores_sync()[:limit]
-
-    async def board_rank(self, user_id: int) -> dict[str, Any]:
-        return await self._run(self._board_rank_sync, user_id)
-
-    def _board_rank_sync(self, user_id: int) -> dict[str, Any]:
-        scores = self._board_scores_sync()
-        for index, row in enumerate(scores, start=1):
-            if row["user_id"] == user_id:
-                return {**row, "rank": index, "total": len(scores)}
-        return {"rank": None, "total": len(scores), "power": 0, "painted": 0, "gate": 1}
-
-    def _board_scores_sync(self) -> list[dict[str, Any]]:
-        """대표 사도의 보드 전투력으로 유저 순위를 매긴다."""
-        users = self.conn.execute(
-            "SELECT u.user_id, c.id AS character_id, c.name FROM users u "
-            "JOIN characters c ON c.id = u.active_character_id"
-        ).fetchall()
-        paints: dict[int, dict[int, set[str]]] = {}
-        for row in self.conn.execute(
-            "SELECT paints.character_id, paints.node_key, characters.user_id "
-            "FROM board_paints AS paints "
-            "JOIN characters ON characters.id = paints.character_id"
-        ):
-            paints.setdefault(row["user_id"], {}).setdefault(row["character_id"], set()).add(
-                row["node_key"]
-            )
-        gates = {
-            row["character_id"]: row["gate"]
-            for row in self.conn.execute("SELECT character_id, gate FROM board_gates")
-        }
-
-        scores: list[dict[str, Any]] = []
-        for user in users:
-            own_map = paints.get(user["user_id"], {})
-            own = own_map.get(user["character_id"], set())
-            if not own:
-                continue
-            shared: set[str] = set()
-            for character_id, keys in own_map.items():
-                if character_id != user["character_id"]:
-                    shared |= keys
-            power = economy.board_power(economy.board_totals(own, shared))
-            scores.append(
-                {
-                    "user_id": user["user_id"],
-                    "name": user["name"],
-                    "power": power,
-                    "gate": gates.get(user["character_id"], 1),
-                    "painted": len(own),
-                }
-            )
-        scores.sort(key=lambda row: (-row["power"], row["user_id"]))
-        return scores
+        return paints
 
     async def board_power(self, user_id: int) -> int:
         return await self._run(self._board_power_sync, user_id)
 
     def _board_power_sync(self, user_id: int) -> int:
         return self._board_state_sync(user_id)["power"]
+
+    async def board_ranking(self, limit: int = 10) -> list[dict[str, Any]]:
+        return await self._run(self._board_ranking_sync, max(1, min(limit, 25)))
+
+    def _board_ranking_sync(self, limit: int) -> list[dict[str, Any]]:
+        return self._board_scores_sync()[:limit]
+
+    async def board_rank(self, user_id: int) -> dict[str, Any]:
+        return await self._run(self._board_rank_sync, user_id)
+
+    def _board_rank_sync(self, user_id: int) -> dict[str, Any]:
+        scores = self._board_scores_sync()
+        for index, row in enumerate(scores, start=1):
+            if row["user_id"] == user_id:
+                return {"rank": index, "total": len(scores), "power": row["power"]}
+        return {"rank": None, "total": len(scores), "power": 0}
+
+    def _board_scores_sync(self) -> list[dict[str, Any]]:
+        """대표 사도의 보드 전투력으로 유저 순위를 매긴다."""
+        users = self.conn.execute(
+            "SELECT u.user_id, c.id AS character_id, c.name FROM users u "
+            "JOIN characters c ON c.id = u.active_character_id"
+        ).fetchall()
+        paints = self._board_paint_map_sync()
+        gates = {
+            row["character_id"]: row["gate"]
+            for row in self.conn.execute("SELECT character_id, gate FROM board_gates")
+        }
+
+        scores: list[dict[str, Any]] = []
+        for user in users:
+            own_map = paints.get(user["user_id"], {})
+            own = own_map.get(user["character_id"], set())
+            if not own:
+                continue
+            totals = economy.board_totals(
+                own, _shared_paints(own_map, user["character_id"])
+            )
+            scores.append(
+                {
+                    "user_id": user["user_id"],
+                    "name": user["name"],
+                    "power": economy.board_power(totals),
+                    "gate": gates.get(user["character_id"], 1),
+                    "painted": len(own),
+                }
+            )
+        scores.sort(key=lambda row: (-row["power"], row["user_id"]))
+        return scores
 
     async def paint_board(
         self, user_id: int, unlimited: bool = False

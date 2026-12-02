@@ -141,23 +141,6 @@ class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(me["total"], 2)
         outsider = await self.db.board_rank(99)
         self.assertIsNone(outsider["rank"])
-        self.assertEqual(await self.db.board_ranking(1)[0]["user_id"], 1)
-
-    async def test_board_ranking(self) -> None:
-        for _ in range(5):
-            await self.db.paint_board(1, unlimited=True)
-        for _ in range(2):
-            await self.db.paint_board(2, unlimited=True)
-        rows = await self.db.board_ranking(10)
-        self.assertEqual([row["user_id"] for row in rows], [1, 2])
-        self.assertGreater(rows[0]["power"], rows[1]["power"])
-        self.assertEqual(rows[0]["painted"], 5)
-        self.assertEqual(rows[0]["gate"], 1)
-        me = await self.db.board_rank(2)
-        self.assertEqual(me["rank"], 2)
-        self.assertEqual(me["total"], 2)
-        outsider = await self.db.board_rank(99)
-        self.assertIsNone(outsider["rank"])
         self.assertEqual((await self.db.board_ranking(1))[0]["user_id"], 1)
 
     async def test_shared_grades_apply_to_other_characters(self) -> None:

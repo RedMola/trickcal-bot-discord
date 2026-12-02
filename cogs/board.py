@@ -130,7 +130,7 @@ class BoardCog(commands.Cog, name="보드"):
             )
             return
         await interaction.response.send_message(
-            embed=ui.board_gate_embed(state, gate, cost)
+            embed=ui.board_gate_embed(gate, cost)
         )
 
 
