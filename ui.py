@@ -143,6 +143,8 @@ def history_embed(entries: list[dict[str, Any]]) -> discord.Embed:
 def item_effect_text(item: dict[str, Any]) -> str:
     if item["reward_kind"] == "xp":
         return f"경험치 {format_number(item['reward_amount'])}"
+    if item["reward_kind"] == "dish":
+        return "무작위 요리 1개"
     return (
         f"{economy.CURRENCY_NAMES[item['reward_currency']]} "
         f"{format_number(item['reward_amount'])}"
@@ -370,9 +372,9 @@ def garden_harvest_embed(harvested: list[dict[str, Any]]) -> discord.Embed:
     return embed
 
 
-def affinity_text(character: dict[str, Any]) -> str:
-    """캐릭터 호감도 단계와 진행도."""
-    points = character.get("affinity", 0)
+def affinity_text(user: dict[str, Any]) -> str:
+    """유저 호감도 단계와 진행도."""
+    points = user.get("affinity", 0)
     level = economy.affinity_level(points)
     return f"호감도 **Lv.{level}** ({format_number(points)} / {format_number(economy.AFFINITY_MAX)})"
 
@@ -401,7 +403,7 @@ def recipes_embed(stock: dict[str, int]) -> discord.Embed:
 
 
 def banquet_embed(
-    character: dict[str, Any],
+    user: dict[str, Any],
     dish: economy.Dish,
     rewards: dict[str, int],
     levels_gained: int,
@@ -410,14 +412,13 @@ def banquet_embed(
     embed = discord.Embed(
         title=f"{dish.emoji} {dish.name} 대접",
         description=(
-            f"**{character['name']}** 의 호감도가 **+{dish.affinity}** 올랐어요.\n"
-            f"{affinity_text(character)}"
+            f"호감도가 **+{dish.affinity}** 올랐어요.\n{affinity_text(user)}"
         ),
         colour=0xE8B4B8,
     )
     if levels_gained and rewards:
         embed.add_field(
-            name=f"호감도 Lv.{economy.affinity_level(character['affinity'])} 달성",
+            name=f"호감도 Lv.{economy.affinity_level(user['affinity'])} 달성",
             value=reward_text(rewards),
             inline=False,
         )

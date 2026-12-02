@@ -76,23 +76,14 @@ class BanquetCog(commands.Cog, name="연회장"):
             "Serve a dish to a character.", "요리를 캐릭터에게 대접해 호감도를 올립니다."
         ),
     )
-    @app_commands.describe(character="캐릭터 번호 (`/캐릭터` 에서 확인)", dish="대접할 요리")
+    @app_commands.describe(dish="대접할 요리")
     @app_commands.choices(dish=DISH_CHOICES)
     @app_commands.checks.cooldown(4, 10.0, key=lambda i: (i.guild_id, i.user.id))
     @app_commands.guild_only()
-    async def banquet(
-        self, interaction: discord.Interaction, character: int, dish: str
-    ) -> None:
+    async def banquet(self, interaction: discord.Interaction, dish: str) -> None:
         recipe = economy.DISH_BY_KEY[dish]
         try:
-            updated, _user, rewards, levels = await self.bot.db.serve_dish(
-                interaction.user.id, character, dish
-            )
-        except db.UnknownItem:
-            await interaction.response.send_message(
-                "내 캐릭터가 아니에요. `/캐릭터`에서 번호를 확인해 주세요.", ephemeral=True
-            )
-            return
+            user, rewards, levels = await self.bot.db.serve_dish(interaction.user.id, dish)
         except db.DishMissing:
             await interaction.response.send_message(
                 f"{recipe.emoji} **{recipe.name}** 이(가) 없어요. `/요리`로 먼저 만들어 주세요.",
@@ -101,7 +92,7 @@ class BanquetCog(commands.Cog, name="연회장"):
             return
 
         await interaction.response.send_message(
-            embed=ui.banquet_embed(updated, recipe, rewards, levels)
+            embed=ui.banquet_embed(user, recipe, rewards, levels)
         )
 
     @app_commands.command(
@@ -115,7 +106,7 @@ class BanquetCog(commands.Cog, name="연회장"):
     async def affinity(self, interaction: discord.Interaction) -> None:
         profile = await self.bot.db.get_profile(interaction.user.id)
         stock = await self.bot.db.dish_stock(interaction.user.id)
-        active_id = profile["character"]["id"]
+        user = await self.bot.db.get_user(interaction.user.id)
         embed = discord.Embed(
             title="연회장",
             description=(
@@ -124,13 +115,16 @@ class BanquetCog(commands.Cog, name="연회장"):
             ),
             colour=0xE8B4B8,
         )
-        for character in profile["characters"]:
-            marker = "✅ " if character["id"] == active_id else ""
-            embed.add_field(
-                name=f"{marker}{character['name']}",
-                value=f"`#{character['id']}` · {ui.affinity_text(character)}",
-                inline=True,
-            )
+        embed.add_field(
+            name=f"{interaction.user.display_name} 님",
+            value=ui.affinity_text(user),
+            inline=True,
+        )
+        embed.add_field(
+            name="캐릭터",
+            value=f"{profile['character']['name']} · {ui.star_text(profile['character']['star'])}",
+            inline=True,
+        )
         dishes = "\n".join(
             f"{economy.DISH_BY_KEY[key].emoji} {economy.DISH_BY_KEY[key].name} ×{count}"
             for key, count in stock.items()

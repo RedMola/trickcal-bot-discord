@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS users (
     shukaron            INTEGER NOT NULL DEFAULT 0,
     apostle             INTEGER NOT NULL DEFAULT 0,
     marshmallow         INTEGER NOT NULL DEFAULT 0,
+    affinity            INTEGER NOT NULL DEFAULT 0,
     active_character_id INTEGER,
     created_at          INTEGER NOT NULL DEFAULT (unixepoch())
 );
@@ -77,7 +78,6 @@ CREATE TABLE IF NOT EXISTS characters (
     star        INTEGER NOT NULL DEFAULT 1,
     aside_level INTEGER NOT NULL DEFAULT 1,
     skill_level INTEGER NOT NULL DEFAULT 1,
-    affinity INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
     UNIQUE (user_id, name)
 );
@@ -190,6 +190,7 @@ SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int 
     ("모카롱 특별 세트", "사용하면 모카롱 200개", "eleif", 2, "currency", "macaron", 200, None, None, None),
     ("크레용 대용량", "사용하면 크레용 300개", "eleif", 3, "currency", "crayon", 300, None, None, None),
     ("한정 모카롱 상자", "재고 30개 · 1인 2회 · 7일 한정", "gold", 1000, "currency", "macaron", 400, 30, 2, 168),
+    ("요리 랜덤 상자", "사용하면 요리 1개를 무작위로 획득", "gold", 1500, "dish", None, 1, None, None, None),
 ]
 
 
@@ -343,11 +344,20 @@ class Database:
                 "ALTER TABLE characters ADD COLUMN skill_level INTEGER NOT NULL DEFAULT 1"
             )
 
-        # v5 -> v6: 호감도
-        if "affinity" not in character_columns:
+        # v6 -> v7: 호감도를 캐릭터에서 유저로 옮긴다.
+        if "affinity" not in user_columns:
             self.conn.execute(
-                "ALTER TABLE characters ADD COLUMN affinity INTEGER NOT NULL DEFAULT 0"
+                "ALTER TABLE users ADD COLUMN affinity INTEGER NOT NULL DEFAULT 0"
             )
+        if "affinity" in character_columns:
+            self.conn.execute(
+                "UPDATE users SET affinity = COALESCE("
+                "(SELECT MAX(affinity) FROM characters WHERE characters.user_id = users.user_id), 0)"
+            )
+            try:
+                self.conn.execute("ALTER TABLE characters DROP COLUMN affinity")
+            except sqlite3.Error:
+                pass
 
         shop_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(shop_items)")}
         for column in ("stock", "per_user_limit", "available_until"):
@@ -876,7 +886,7 @@ class Database:
 
     async def use_item(
         self, user_id: int, item_id: int
-    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str | None]:
         return await self._run(self._use_item_sync, user_id, item_id)
 
     async def history(self, user_id: int, limit: int = 10) -> list[dict[str, Any]]:
@@ -966,6 +976,7 @@ class Database:
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         self._ensure_user(user_id)
         character = self._ensure_character(user_id)
+        rolled: str | None = None
         self._tx_begin()
         try:
             item_row = self.conn.execute(
@@ -993,6 +1004,14 @@ class Database:
                 self._grant_in_tx(
                     user_id, {currency: item["reward_amount"]}, "item_use", item["name"]
                 )
+            elif item["reward_kind"] == "dish":
+                dish = random.choice(economy.DISHES)
+                self.conn.execute(
+                    "INSERT INTO dishes (user_id, dish_key, quantity) VALUES (?, ?, 1) "
+                    "ON CONFLICT(user_id, dish_key) DO UPDATE SET quantity = quantity + 1",
+                    (user_id, dish.key),
+                )
+                rolled = dish.key
             elif item["reward_kind"] == "xp":
                 progress = economy.apply_xp(
                     character["level"], character["xp"], character["star"], item["reward_amount"]
@@ -1007,7 +1026,12 @@ class Database:
         except BaseException:
             self._rollback()
             raise
-        return item, self._fetch_character(character["id"]), self._fetch_user(user_id)
+        return (
+            item,
+            self._fetch_character(character["id"]),
+            self._fetch_user(user_id),
+            rolled,
+        )
 
     def _history_sync(self, user_id: int, limit: int) -> list[dict[str, Any]]:
         rows = self.conn.execute(
@@ -1266,13 +1290,13 @@ class Database:
         return self._dish_stock_sync(user_id), self._fetch_user(user_id)
 
     async def serve_dish(
-        self, user_id: int, character_id: int, dish_key: str
-    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], int]:
-        return await self._run(self._serve_dish_sync, user_id, character_id, dish_key)
+        self, user_id: int, dish_key: str
+    ) -> tuple[dict[str, Any], dict[str, int], int]:
+        return await self._run(self._serve_dish_sync, user_id, dish_key)
 
     def _serve_dish_sync(
-        self, user_id: int, character_id: int, dish_key: str
-    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], int]:
+        self, user_id: int, dish_key: str
+    ) -> tuple[dict[str, Any], dict[str, int], int]:
         dish = economy.DISH_BY_KEY.get(dish_key)
         if dish is None:
             raise ValueError(f"unknown dish: {dish_key}")
@@ -1280,13 +1304,6 @@ class Database:
         self._ensure_user(user_id)
         self._tx_begin()
         try:
-            owned = self.conn.execute(
-                "SELECT id FROM characters WHERE id = ? AND user_id = ?",
-                (character_id, user_id),
-            ).fetchone()
-            if owned is None:
-                raise UnknownItem(character_id)
-
             stock = self.conn.execute(
                 "SELECT quantity FROM dishes WHERE user_id = ? AND dish_key = ?",
                 (user_id, dish.key),
@@ -1305,11 +1322,11 @@ class Database:
                     (user_id, dish.key),
                 )
 
-            character = self._fetch_character(character_id)
-            before = economy.affinity_level(character["affinity"])
-            points = min(character["affinity"] + dish.affinity, economy.AFFINITY_MAX)
+            user = self._fetch_user(user_id)
+            before = economy.affinity_level(user["affinity"])
+            points = min(user["affinity"] + dish.affinity, economy.AFFINITY_MAX)
             self.conn.execute(
-                "UPDATE characters SET affinity = ? WHERE id = ?", (points, character_id)
+                "UPDATE users SET affinity = ? WHERE user_id = ?", (points, user_id)
             )
             after = economy.affinity_level(points)
 
@@ -1318,19 +1335,12 @@ class Database:
                 for currency, amount in economy.affinity_reward(level).items():
                     rewards[currency] = rewards.get(currency, 0) + amount
             if rewards:
-                self._grant_in_tx(
-                    user_id, rewards, "affinity", f"{character['name']} Lv.{after}"
-                )
+                self._grant_in_tx(user_id, rewards, "affinity", f"Lv.{after}")
             self._commit()
         except BaseException:
             self._rollback()
             raise
-        return (
-            self._fetch_character(character_id),
-            self._fetch_user(user_id),
-            rewards,
-            after - before,
-        )
+        return self._fetch_user(user_id), rewards, after - before
 
     # ------------------------------------------------------------------ 정원
 

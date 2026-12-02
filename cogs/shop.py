@@ -29,6 +29,7 @@ CURRENCY_CHOICES = [
 REWARD_KIND_CHOICES = [
     app_commands.Choice(name="재화", value="currency"),
     app_commands.Choice(name="경험치", value="xp"),
+    app_commands.Choice(name="무작위 요리", value="dish"),
 ]
 
 
@@ -168,15 +169,22 @@ class ShopCog(commands.Cog, name="상점"):
             await interaction.response.send_message("인벤토리에서 아이템을 골라 주세요.", ephemeral=True)
             return
         try:
-            used, character, user = await self.bot.db.use_item(interaction.user.id, item_id)
+            used, character, user, rolled = await self.bot.db.use_item(
+                interaction.user.id, item_id
+            )
         except UnknownItem:
             await interaction.response.send_message(
                 "인벤토리에 없는 아이템이에요. `/인벤토리`를 확인해 주세요.", ephemeral=True
             )
             return
+        if rolled and rolled in economy.DISH_BY_KEY:
+            dish = economy.DISH_BY_KEY[rolled]
+            effect = f"{dish.emoji} **{dish.name}** 획득! (호감도 +{dish.affinity})"
+        else:
+            effect = f"{ui.item_effect_text(used)} 획득!"
         embed = discord.Embed(
             title=f"{used['name']} 사용",
-            description=f"{ui.item_effect_text(used)} 획득!",
+            description=effect,
             colour=0xF7A8B8,
         )
         await interaction.response.send_message(
