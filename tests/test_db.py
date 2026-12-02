@@ -10,6 +10,7 @@ from db import (
     CharacterLimitReached,
     CharacterNameTaken,
     Database,
+    GardenFull,
     InsufficientFunds,
     InvalidTransfer,
     QuestAlreadyClaimed,
@@ -258,6 +259,47 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user["apostle"], 3)
         user = await self.db.add_currency(1, "marshmallow", 2, detail="test")
         self.assertEqual(user["marshmallow"], 2)
+
+    async def test_garden_plant_and_harvest(self) -> None:
+        await self.db.get_user(1)
+        plot = await self.db.plant_crop(1, "moka")
+        self.assertEqual(plot["slot"], 1)
+        self.assertEqual((await self.db.get_user(1))["gold"], economy.STARTING_BALANCE["gold"] - 300)
+
+        self.assertEqual(await self.db.harvest_garden(1), [])
+
+        self.db.conn.execute(
+            "UPDATE garden_plots SET planted_at = planted_at - 3600 WHERE user_id = 1"
+        )
+        harvested = await self.db.harvest_garden(1, rng=lambda: 0.99)
+        self.assertEqual(len(harvested), 1)
+        self.assertEqual(harvested[0]["currency"], "macaron")
+        self.assertEqual(harvested[0]["amount"], 60)
+        self.assertFalse(harvested[0]["lucky"])
+        self.assertEqual((await self.db.get_user(1))["macaron"], 60)
+        self.assertEqual(await self.db.garden_plots(1), [])
+
+    async def test_garden_lucky_harvest(self) -> None:
+        await self.db.add_currency(1, "gold", 1000)
+        await self.db.plant_crop(1, "crayon")
+        self.db.conn.execute(
+            "UPDATE garden_plots SET planted_at = planted_at - 9999 WHERE user_id = 1"
+        )
+        harvested = await self.db.harvest_garden(1, rng=lambda: 0.0)
+        self.assertTrue(harvested[0]["lucky"])
+        self.assertEqual(harvested[0]["amount"], 120)
+
+    async def test_garden_slots_and_funds(self) -> None:
+        await self.db.add_currency(1, "gold", 5000)
+        for _ in range(economy.GARDEN_SLOTS):
+            await self.db.plant_crop(1, "moka")
+        with self.assertRaises(GardenFull):
+            await self.db.plant_crop(1, "moka")
+        with self.assertRaises(ValueError):
+            await self.db.plant_crop(1, "unknown")
+        await self.db.plant_crop(2, "gold")
+        with self.assertRaises(InsufficientFunds):
+            await self.db.plant_crop(2, "gold")
 
     async def test_guild_settings_round_trip(self) -> None:
         empty = await self.db.get_guild_settings(777)

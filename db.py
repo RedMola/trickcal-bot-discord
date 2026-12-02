@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import sqlite3
 import time
 from datetime import date, timedelta
@@ -16,7 +17,7 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -31,6 +32,16 @@ CREATE TABLE IF NOT EXISTS dungeon_entries (
     guild_id INTEGER NOT NULL,
     last_at  INTEGER NOT NULL,
     PRIMARY KEY (user_id, guild_id)
+);
+"""
+
+GARDEN_SCHEMA = """
+CREATE TABLE IF NOT EXISTS garden_plots (
+    user_id    INTEGER NOT NULL,
+    slot       INTEGER NOT NULL,
+    crop_key   TEXT NOT NULL,
+    planted_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, slot)
 );
 """
 
@@ -217,6 +228,10 @@ class AsideLocked(Exception):
         self.required_star = required_star
 
 
+class GardenFull(Exception):
+    """정원 밭이 모두 찼을 때."""
+
+
 class InvalidTransfer(Exception):
     """송금할 수 없는 요청일 때."""
 
@@ -286,6 +301,7 @@ class Database:
     def _migrate_sync(self) -> None:
         self.conn.executescript(BASE_SCHEMA)
         self.conn.executescript(DUNGEON_SCHEMA)
+        self.conn.executescript(GARDEN_SCHEMA)
 
         user_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "active_character_id" not in user_columns:
@@ -1137,6 +1153,105 @@ class Database:
         )
         self.conn.commit()
         return True
+
+    # ------------------------------------------------------------------ 정원
+
+    async def garden_plots(self, user_id: int) -> list[dict[str, Any]]:
+        return await self._run(self._garden_plots_sync, user_id)
+
+    def _garden_plots_sync(self, user_id: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM garden_plots WHERE user_id = ? ORDER BY slot", (user_id,)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    async def plant_crop(self, user_id: int, crop_key: str) -> dict[str, Any]:
+        return await self._run(self._plant_crop_sync, user_id, crop_key)
+
+    def _plant_crop_sync(self, user_id: int, crop_key: str) -> dict[str, Any]:
+        crop = economy.GARDEN_BY_KEY.get(crop_key)
+        if crop is None:
+            raise ValueError(f"unknown crop: {crop_key}")
+
+        self._ensure_user(user_id)
+        self._tx_begin()
+        try:
+            used = {
+                row["slot"]
+                for row in self.conn.execute(
+                    "SELECT slot FROM garden_plots WHERE user_id = ?", (user_id,)
+                )
+            }
+            slot = next(
+                (number for number in range(1, economy.GARDEN_SLOTS + 1) if number not in used),
+                None,
+            )
+            if slot is None:
+                raise GardenFull
+
+            user = self._fetch_user(user_id)
+            self._spend_in_tx(user, {"gold": crop.seed_cost}, "garden_plant", crop.name)
+            planted_at = int(time.time())
+            self.conn.execute(
+                "INSERT INTO garden_plots (user_id, slot, crop_key, planted_at) "
+                "VALUES (?, ?, ?, ?)",
+                (user_id, slot, crop.key, planted_at),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return {"slot": slot, "crop_key": crop.key, "planted_at": planted_at}
+
+    async def harvest_garden(
+        self, user_id: int, rng: Callable[[], float] | None = None
+    ) -> list[dict[str, Any]]:
+        return await self._run(self._harvest_garden_sync, user_id, rng or random.random)
+
+    def _harvest_garden_sync(
+        self, user_id: int, rng: Callable[[], float]
+    ) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM garden_plots WHERE user_id = ? ORDER BY slot", (user_id,)
+        ).fetchall()
+        if not rows:
+            return []
+
+        now = int(time.time())
+        harvested: list[dict[str, Any]] = []
+        self._ensure_user(user_id)
+        self._tx_begin()
+        try:
+            for row in rows:
+                crop = economy.GARDEN_BY_KEY.get(row["crop_key"])
+                if crop is None:
+                    self.conn.execute(
+                        "DELETE FROM garden_plots WHERE user_id = ? AND slot = ?",
+                        (user_id, row["slot"]),
+                    )
+                    continue
+                if not economy.crop_is_ready(crop, row["planted_at"], now):
+                    continue
+                amount, lucky = economy.crop_harvest(crop, rng())
+                self.conn.execute(
+                    "DELETE FROM garden_plots WHERE user_id = ? AND slot = ?",
+                    (user_id, row["slot"]),
+                )
+                self._grant_in_tx(user_id, {crop.currency: amount}, "garden_harvest", crop.name)
+                harvested.append(
+                    {
+                        "slot": row["slot"],
+                        "crop_key": crop.key,
+                        "currency": crop.currency,
+                        "amount": amount,
+                        "lucky": lucky,
+                    }
+                )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return harvested
 
     async def backup(self, directory: str, keep: int) -> str:
         return await self._run(self._backup_sync, directory, keep)

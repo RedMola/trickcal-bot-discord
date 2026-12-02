@@ -216,3 +216,50 @@ def dungeon_reward(elapsed_seconds: float, per_tick: int) -> tuple[int, float]:
         return 0, max(elapsed_seconds, 0.0)
     ticks = int(elapsed_seconds // DUNGEON_TICK_SECONDS)
     return ticks * per_tick, elapsed_seconds - ticks * DUNGEON_TICK_SECONDS
+
+
+# ---------------------------------------------------------------- 캬롯의 정원
+@dataclass(frozen=True)
+class Crop:
+    """정원에서 키우는 작물. 씨앗은 골드로 사고, 시간이 지나면 수확한다."""
+
+    key: str
+    name: str
+    seed_cost: int
+    grow_seconds: int
+    currency: str
+    yield_amount: int
+    lucky_chance: float
+    emoji: str
+
+
+GARDEN_SLOTS: Final[int] = 4
+GARDEN_LUCKY_MULTIPLIER: Final[int] = 2
+
+GARDEN_CROPS: Final[tuple[Crop, ...]] = (
+    Crop("moka", "모카롱 새싹", 300, 30 * 60, "macaron", 60, 0.10, "\U0001F331"),
+    Crop("crayon", "크레용 꽃", 500, 120 * 60, "crayon", 60, 0.10, "\U0001F337"),
+    Crop("gold", "황금 열매", 800, 240 * 60, "gold", 1500, 0.08, "\U0001F33B"),
+    Crop("marshmallow", "마시멜로 솜", 900, 480 * 60, "marshmallow", 60, 0.10, "\U0001F361"),
+)
+GARDEN_BY_KEY: Final[dict[str, Crop]] = {crop.key: crop for crop in GARDEN_CROPS}
+
+
+def crop_ready_at(crop: Crop, planted_at: int) -> int:
+    """수확할 수 있게 되는 시각."""
+    return planted_at + crop.grow_seconds
+
+
+def crop_remaining(crop: Crop, planted_at: int, now: int) -> int:
+    """수확까지 남은 초. 다 자랐으면 0."""
+    return max(0, crop_ready_at(crop, planted_at) - now)
+
+
+def crop_is_ready(crop: Crop, planted_at: int, now: int) -> bool:
+    return crop_remaining(crop, planted_at, now) == 0
+
+
+def crop_harvest(crop: Crop, roll: float) -> tuple[int, bool]:
+    """수확량과 행운 여부. roll 은 0 이상 1 미만의 난수."""
+    lucky = roll < crop.lucky_chance
+    return crop.yield_amount * (GARDEN_LUCKY_MULTIPLIER if lucky else 1), lucky

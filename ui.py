@@ -23,6 +23,8 @@ KIND_LABELS = {
     "admin_item": "운영 지급",
     "season": "시즌 보상",
     "character_create": "캐릭터 생성",
+    "garden_plant": "정원 심기",
+    "garden_harvest": "정원 수확",
 }
 
 
@@ -294,4 +296,64 @@ def dungeon_embed(rows: list[dict[str, Any]]) -> discord.Embed:
             ),
             inline=False,
         )
+    return embed
+
+
+def duration_text(seconds: int) -> str:
+    """초를 사람이 읽기 좋은 길이로."""
+    seconds = max(0, int(seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes = rest // 60
+    if hours and minutes:
+        return f"{hours}시간 {minutes}분"
+    if hours:
+        return f"{hours}시간"
+    return f"{max(minutes, 1)}분"
+
+
+def garden_embed(plots: list[dict[str, Any]], now: int | None = None) -> discord.Embed:
+    """정원 밭 상태."""
+    moment = int(time.time()) if now is None else now
+    by_slot = {plot["slot"]: plot for plot in plots}
+    embed = discord.Embed(
+        title="캬롯의 정원",
+        description=(
+            f"밭 {economy.GARDEN_SLOTS}칸 · 씨앗은 골드로 사서 바로 심습니다.\n"
+            "다 자란 작물은 `/정원수확`으로 한 번에 거둘 수 있어요."
+        ),
+        colour=0x8FD694,
+    )
+    for slot in range(1, economy.GARDEN_SLOTS + 1):
+        plot = by_slot.get(slot)
+        if plot is None:
+            embed.add_field(name=f"{slot}번 밭", value="비어 있음 · `/정원심기`", inline=True)
+            continue
+        crop = economy.GARDEN_BY_KEY.get(plot["crop_key"])
+        if crop is None:
+            embed.add_field(name=f"{slot}번 밭", value="알 수 없는 작물", inline=True)
+            continue
+        remaining = economy.crop_remaining(crop, plot["planted_at"], moment)
+        if remaining == 0:
+            value = (
+                f"{crop.emoji} {crop.name}\n**수확 가능** · "
+                f"{economy.CURRENCY_NAMES[crop.currency]} {format_number(crop.yield_amount)}"
+            )
+        else:
+            value = f"{crop.emoji} {crop.name}\n{duration_text(remaining)} 남음"
+        embed.add_field(name=f"{slot}번 밭", value=value, inline=True)
+    return embed
+
+
+def garden_harvest_embed(harvested: list[dict[str, Any]]) -> discord.Embed:
+    """수확 결과."""
+    embed = discord.Embed(title="수확 완료", colour=0xF2C14E)
+    lines = []
+    for entry in harvested:
+        crop = economy.GARDEN_BY_KEY.get(entry["crop_key"])
+        name = crop.name if crop else entry["crop_key"]
+        emoji = crop.emoji if crop else "\U0001F33E"
+        unit = economy.CURRENCY_NAMES.get(entry["currency"], entry["currency"])
+        suffix = " · 두 배!" if entry["lucky"] else ""
+        lines.append(f"{emoji} {name} → {unit} **{format_number(entry['amount'])}**{suffix}")
+    embed.description = "\n".join(lines)
     return embed
