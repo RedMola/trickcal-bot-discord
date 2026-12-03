@@ -191,8 +191,8 @@ def aside_cost(aside_level: int) -> int:
 
 # 레벨업 보상: 매 레벨 골드, 5레벨마다 엘리프, 10레벨마다 모카롱,
 # 15레벨마다 크레용을 추가로 지급한다.
-LEVEL_UP_GOLD_BASE: Final[int] = 100
-LEVEL_UP_GOLD_PER_LEVEL: Final[int] = 25
+LEVEL_UP_GOLD_BASE: Final[int] = 50
+LEVEL_UP_GOLD_PER_LEVEL: Final[int] = 10
 
 
 def level_up_rewards(level: int) -> dict[str, int]:
@@ -391,10 +391,10 @@ GARDEN_SLOTS: Final[int] = 4
 GARDEN_LUCKY_MULTIPLIER: Final[int] = 2
 
 GARDEN_CROPS: Final[tuple[Crop, ...]] = (
-    Crop("moka", "모카롱 새싹", 300, 30 * 60, "pollen", 90, 0.10, "\U0001F331"),
-    Crop("crayon", "크레용 꽃", 500, 120 * 60, "pollen", 260, 0.10, "\U0001F337"),
-    Crop("gold", "황금 열매", 800, 240 * 60, "pollen", 600, 0.08, "\U0001F33B"),
-    Crop("marshmallow", "마시멜로 솜", 900, 480 * 60, "pollen", 1400, 0.10, "\U0001F361"),
+    Crop("moka", "모카롱 새싹", 300, 30 * 60, "pollen", 360, 0.10, "\U0001F331"),
+    Crop("crayon", "크레용 꽃", 500, 120 * 60, "pollen", 700, 0.10, "\U0001F337"),
+    Crop("gold", "황금 열매", 800, 240 * 60, "pollen", 1200, 0.08, "\U0001F33B"),
+    Crop("marshmallow", "마시멜로 솜", 900, 480 * 60, "pollen", 2200, 0.10, "\U0001F361"),
 )
 GARDEN_BY_KEY: Final[dict[str, Crop]] = {crop.key: crop for crop in GARDEN_CROPS}
 

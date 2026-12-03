@@ -48,18 +48,18 @@ class EconomyRulesTest(unittest.TestCase):
 
 class LevelUpRewardTest(unittest.TestCase):
     def test_level_rewards_milestones(self) -> None:
-        self.assertEqual(economy.level_up_rewards(2), {"gold": 150})
+        self.assertEqual(economy.level_up_rewards(2), {"gold": 70})
         self.assertEqual(
-            economy.level_up_rewards(10), {"gold": 350, "eleif": 1, "macaron": 10}
+            economy.level_up_rewards(10), {"gold": 150, "eleif": 1, "macaron": 10}
         )
         self.assertEqual(
             economy.level_up_rewards(15),
-            {"gold": 475, "eleif": 1, "crayon": 20},
+            {"gold": 200, "eleif": 1, "crayon": 20},
         )
         self.assertNotIn("pollen", economy.level_up_rewards(5))
         self.assertEqual(
             economy.level_up_rewards_between(1, 3),
-            {"gold": 150 + 175},
+            {"gold": 70 + 80},
         )
 
 

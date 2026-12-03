@@ -96,7 +96,16 @@ class ShopCog(commands.Cog, name="상점"):
     )
     async def shop(self, interaction: discord.Interaction) -> None:
         items = await self.bot.db.list_items()
-        await interaction.response.send_message(embed=ui.shop_embed(items))
+        profile = await self.bot.db.get_profile(interaction.user.id)
+        await interaction.response.send_message(
+            embed=ui.shop_embed(
+                items,
+                description=(
+                    f"보유 골드 **{profile['user']['gold']:,}** · "
+                    "`/구매`로 사고 `/사용`으로 써요."
+                ),
+            )
+        )
 
     @app_commands.command(
         name=i18n.command_name("pollen-shop", "꽃가루상점"),

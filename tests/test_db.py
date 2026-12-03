@@ -201,9 +201,9 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         character, levels, rewards = await self.db.add_xp(1, 100)
         self.assertEqual(character["level"], 2)
         self.assertEqual(levels, 1)
-        self.assertEqual(rewards, {"gold": 150})
+        self.assertEqual(rewards, {"gold": 70})
         user = await self.db.get_user(1)
-        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"] + 150)
+        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"] + 70)
         self.assertEqual(user["pollen"], 0)
 
     async def test_pollen_shop_is_separate(self) -> None:

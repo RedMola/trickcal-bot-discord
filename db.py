@@ -218,26 +218,26 @@ CREATE TABLE IF NOT EXISTS season_results (
 # (name, description, price_currency, price_amount, reward_kind, reward_currency,
 #  reward_amount, stock, per_user_limit, duration_hours)
 SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int | None, int | None]] = [
-    ("모카롱 한 봉지", "사용하면 모카롱 50개", "gold", 300, "currency", "macaron", 50, None, None, None),
-    ("크레용 세트", "사용하면 크레용 40개", "gold", 500, "currency", "crayon", 40, None, None, None),
-    ("슈카롱 결정", "사용하면 슈카롱 20개", "gold", 800, "currency", "shukaron", 20, None, None, None),
-    ("경험치 물약", "사용하면 경험치 300", "gold", 400, "xp", None, 300, None, None, None),
-    ("엘리프 교환권", "사용하면 엘리프 1개", "macaron", 200, "currency", "eleif", 1, None, None, None),
-    ("모카롱 특별 세트", "사용하면 모카롱 200개", "eleif", 2, "currency", "macaron", 200, None, None, None),
-    ("크레용 대용량", "사용하면 크레용 300개", "eleif", 3, "currency", "crayon", 300, None, None, None),
-    ("한정 모카롱 상자", "재고 30개 · 1인 2회 · 7일 한정", "gold", 1000, "currency", "macaron", 400, 30, 2, 168),
-    ("요리 랜덤 상자", "사용하면 요리 1개를 무작위로 획득", "gold", 1500, "dish", None, 1, None, None, None),
+    ("모카롱 한 봉지", "사용하면 모카롱 50개", "gold", 250, "currency", "macaron", 50, None, None, None),
+    ("크레용 세트", "사용하면 크레용 40개", "gold", 400, "currency", "crayon", 40, None, None, None),
+    ("슈카롱 결정", "사용하면 슈카롱 20개", "gold", 650, "currency", "shukaron", 20, None, None, None),
+    ("경험치 물약", "사용하면 경험치 300", "gold", 300, "xp", None, 300, None, None, None),
+    ("엘리프 교환권", "사용하면 엘리프 1개", "macaron", 150, "currency", "eleif", 1, None, None, None),
+    ("모카롱 특별 세트", "사용하면 모카롱 300개", "eleif", 2, "currency", "macaron", 300, None, None, None),
+    ("크레용 대용량", "사용하면 크레용 300개", "eleif", 2, "currency", "crayon", 300, None, None, None),
+    ("한정 모카롱 상자", "재고 30개 · 1인 2회 · 7일 한정", "gold", 900, "currency", "macaron", 400, 30, 2, 168),
+    ("요리 랜덤 상자", "사용하면 요리 1개를 무작위로 획득", "gold", 1200, "dish", None, 1, None, None, None),
 ]
 
 # 꽃가루 전용 상점. 정원에서만 얻는 꽃가루로만 구매한다.
 POLLEN_SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int | None, int | None]] = [
-    ("모카롱 꽃다발", "사용하면 모카롱 50개", "pollen", 250, "currency", "macaron", 50, None, None, None),
-    ("크레용 꽃묶음", "사용하면 크레용 40개", "pollen", 400, "currency", "crayon", 40, None, None, None),
-    ("마시멜로 솜꽃", "사용하면 마시멜로 20개", "pollen", 650, "currency", "marshmallow", 20, None, None, None),
-    ("슈카롱 꽃열매", "사용하면 슈카롱 15개", "pollen", 900, "currency", "shukaron", 15, None, None, None),
-    ("경험치 꽃가루", "사용하면 경험치 300", "pollen", 350, "xp", None, 300, None, None, None),
-    ("엘리프 꽃씨", "사용하면 엘리프 1개", "pollen", 1200, "currency", "eleif", 1, None, None, None),
-    ("황금 꽃가루", "사용하면 골드 1,000개", "pollen", 600, "currency", "gold", 1000, None, None, None),
+    ("모카롱 꽃다발", "사용하면 모카롱 50개", "pollen", 220, "currency", "macaron", 50, None, None, None),
+    ("크레용 꽃묶음", "사용하면 크레용 40개", "pollen", 340, "currency", "crayon", 40, None, None, None),
+    ("마시멜로 솜꽃", "사용하면 마시멜로 20개", "pollen", 500, "currency", "marshmallow", 20, None, None, None),
+    ("슈카롱 꽃열매", "사용하면 슈카롱 15개", "pollen", 600, "currency", "shukaron", 15, None, None, None),
+    ("경험치 꽃가루", "사용하면 경험치 300", "pollen", 300, "xp", None, 300, None, None, None),
+    ("엘리프 꽃씨", "사용하면 엘리프 1개", "pollen", 900, "currency", "eleif", 1, None, None, None),
+    ("황금 꽃가루", "사용하면 골드 1,000개", "pollen", 1000, "currency", "gold", 1000, None, None, None),
 ]
 
 
@@ -539,7 +539,14 @@ class Database:
                     " reward_currency, reward_amount, stock, per_user_limit, "
                     " available_until, shop) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(name) DO NOTHING",
+                    "ON CONFLICT(name) DO UPDATE SET "
+                    "description = excluded.description, "
+                    "price_currency = excluded.price_currency, "
+                    "price_amount = excluded.price_amount, "
+                    "reward_kind = excluded.reward_kind, "
+                    "reward_currency = excluded.reward_currency, "
+                    "reward_amount = excluded.reward_amount, "
+                    "shop = excluded.shop",
                     (*item[:9], available_until, shop),
                 )
 
