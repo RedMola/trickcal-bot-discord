@@ -242,5 +242,63 @@ class ResourceBalanceTest(unittest.TestCase):
         self.assertLess(stone_days, gear_days)
 
 
+class MarshmallowSupplyTest(unittest.TestCase):
+    """중급·상급 마시멜로 수급 경로별 소요와, 등급 던전·교환을 두지 않는 근거."""
+
+    def test_shop_and_pollen_routes(self) -> None:
+        seeds = {row[0]: row for row in (*db.SHOP_SEED, *db.POLLEN_SHOP_SEED)}
+        mid = seeds["중급 마시멜로 꾸러미"]
+        high = seeds["상급 마시멜로 꾸러미"]
+        mid_pollen = seeds["중급 마시멜로 솜꽃"]
+        high_pollen = seeds["상급 마시멜로 솜꽃"]
+        gold_hour = _per_hour(economy.DUNGEON_BY_KEY["gta"].per_tick)
+
+        # 골드 경로: 중급 300개 75,000골드(방치 3.5일), 상급 180개 216,000골드(10일).
+        mid_gold = 300 * (mid[3] // mid[6])
+        high_gold = 180 * (high[3] // high[6])
+        self.assertEqual((mid_gold, high_gold), (75_000, 216_000))
+        self.assertEqual(math.ceil(mid_gold / (gold_hour * 24)), 4)
+        self.assertEqual(math.ceil(high_gold / (gold_hour * 24)), 10)
+
+        # 꽃가루 경로: 솜밭 1수확(8시간, 2,200꽃가루)으로 13·30수확.
+        crop = economy.GARDEN_BY_KEY["marshmallow"]
+        self.assertEqual(crop.yield_amount, 2_200)
+        mid_pollen_need = 300 * (mid_pollen[3] // mid_pollen[6])
+        high_pollen_need = 180 * (high_pollen[3] // high_pollen[6])
+        self.assertEqual((mid_pollen_need, high_pollen_need), (27_000, 64_800))
+        mid_harvests = math.ceil(mid_pollen_need / crop.yield_amount)
+        high_harvests = math.ceil(high_pollen_need / crop.yield_amount)
+        self.assertEqual((mid_harvests, high_harvests), (13, 30))
+        self.assertEqual(mid_harvests * crop.grow_seconds // 3600, 104)
+        self.assertEqual(high_harvests * crop.grow_seconds // 3600, 240)
+
+    def test_low_tier_is_the_bottleneck(self) -> None:
+        sugar_hour = _per_hour(economy.DUNGEON_BY_KEY["sugarfree"].per_tick)
+        self.assertEqual(sugar_hour, 18)
+        self.assertEqual(math.ceil(990 / (sugar_hour * 24)), 3)
+        self.assertEqual(math.ceil(990 / (sugar_hour * 2)), 28)
+
+    def test_exchange_would_worsen_the_low_tier(self) -> None:
+        """하급 3:1 교환으로 중·상급을 만들면 하급 소요가 990 → 3,510으로 늘아난다."""
+        mid_from_low = 300 * 3
+        high_from_mid = 180 * 3
+        low_from_high = high_from_mid * 3
+        total_low = 990 + mid_from_low + low_from_high
+        self.assertEqual((mid_from_low, high_from_mid, total_low), (900, 540, 3_510))
+        sugar_hour = _per_hour(economy.DUNGEON_BY_KEY["sugarfree"].per_tick)
+        self.assertEqual(math.ceil(total_low / (sugar_hour * 24)), 9)
+        self.assertEqual(math.ceil(total_low / (sugar_hour * 2)), 98)
+
+    def test_tier_dungeons_would_trivialize_the_shop(self) -> None:
+        """제련석처럼 2/1 지급으로 등급 던전을 두면 중·상급이 하루 만에 끝나 상점이 무의미해진다."""
+        mid_hour, high_hour = 12, 6
+        self.assertEqual(math.ceil(300 / (mid_hour * 24)), 2)
+        self.assertEqual(math.ceil(180 / (high_hour * 24)), 2)
+        self.assertLess(math.ceil(180 / (high_hour * 24)), 10)
+        currencies = {dungeon.currency for dungeon in economy.DUNGEONS}
+        self.assertNotIn("marshmallow_mid", currencies)
+        self.assertNotIn("marshmallow_high", currencies)
+
+
 if __name__ == "__main__":
     unittest.main()
