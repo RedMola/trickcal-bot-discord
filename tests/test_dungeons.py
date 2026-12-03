@@ -14,6 +14,8 @@ class DungeonRulesTest(unittest.TestCase):
                 "클론 팩토리",
                 "슈가 프리",
                 "장비 제련소",
+                "단기 속성반 (중급)",
+                "단기 속성반 (상급)",
                 "세계수 굴착기지",
             ],
         )
@@ -26,7 +28,9 @@ class DungeonRulesTest(unittest.TestCase):
         self.assertEqual(economy.DUNGEONS[3].currency, "apostle")
         self.assertEqual(economy.DUNGEONS[4].currency, "marshmallow")
         self.assertEqual(economy.DUNGEONS[5].currency, "refine_stone")
-        self.assertEqual(economy.DUNGEONS[6].currency, "light")
+        self.assertEqual(economy.DUNGEONS[6].currency, "refine_stone_mid")
+        self.assertEqual(economy.DUNGEONS[7].currency, "refine_stone_high")
+        self.assertEqual(economy.DUNGEONS[8].currency, "light")
 
     def test_reward_only_after_full_tick(self) -> None:
         tick = economy.DUNGEON_TICK_SECONDS

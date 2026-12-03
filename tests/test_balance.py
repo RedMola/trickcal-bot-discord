@@ -115,10 +115,25 @@ class ResourceBalanceTest(unittest.TestCase):
     def test_dungeon_hourly_rates(self) -> None:
         rates = {
             name: _per_hour(economy.DUNGEON_BY_KEY[name].per_tick)
-            for name in ("forge", "sugarfree", "getchu", "gta")
+            for name in (
+                "forge",
+                "drill_mid",
+                "drill_high",
+                "sugarfree",
+                "getchu",
+                "gta",
+            )
         }
         self.assertEqual(
-            rates, {"forge": 18, "sugarfree": 18, "getchu": 18, "gta": 900}
+            rates,
+            {
+                "forge": 18,
+                "drill_mid": 12,
+                "drill_high": 6,
+                "sugarfree": 18,
+                "getchu": 18,
+                "gta": 900,
+            },
         )
         self.assertEqual(economy.DUNGEON_BY_KEY["forge"].currency, "refine_stone")
         self.assertEqual(
@@ -188,6 +203,26 @@ class ResourceBalanceTest(unittest.TestCase):
         self.assertEqual(math.ceil(board / (crayon_hour * 2)), 3)
         marshmallow_hour = _per_hour(economy.DUNGEON_BY_KEY["sugarfree"].per_tick)
         self.assertEqual(math.ceil(990 / (marshmallow_hour * 2)), 28)
+
+    def test_stone_tiers_have_dungeon_sources(self) -> None:
+        """중·상급 제련석도 던전에서 나와, 수급이 상점에만 몰리지 않는다."""
+        tiers = {
+            economy.DUNGEON_BY_KEY[key].currency
+            for key in ("forge", "drill_mid", "drill_high")
+        }
+        self.assertEqual(
+            tiers, {"refine_stone", "refine_stone_mid", "refine_stone_high"}
+        )
+        high_hour = _per_hour(economy.DUNGEON_BY_KEY["drill_high"].per_tick)
+        self.assertEqual(high_hour, 6)
+        gold_hour = _per_hour(economy.DUNGEON_BY_KEY["gta"].per_tick)
+        # 방치·하루 2시간 모두 제련석이 골드 병목보다 먼저 막히지 않는다.
+        self.assertEqual(math.ceil(612 / (high_hour * 24)), 5)
+        self.assertEqual(math.ceil(612 / (high_hour * 2)), 51)
+        self.assertLess(
+            math.ceil(612 / (high_hour * 2)),
+            math.ceil(1_800_000 / (gold_hour * 2)),
+        )
 
     def test_stones_are_gated_by_gold_not_supply(self) -> None:
         """상급 제련석은 상점만 주지만, 골드 병목(장비 랭크업 총액)보다 짧아야 한다."""

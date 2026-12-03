@@ -428,6 +428,9 @@ DUNGEONS: Final[tuple[Dungeon, ...]] = (
     Dungeon("clone", "클론 팩토리", "apostle", 1),
     Dungeon("sugarfree", "슈가 프리", "marshmallow", 3),
     Dungeon("forge", "장비 제련소", "refine_stone", 3),
+    # 중·상급 제련석도 던전에서 나오게 해 상점만으로 수급이 몰리지 않도록 한다.
+    Dungeon("drill_mid", "단기 속성반 (중급)", "refine_stone_mid", 2),
+    Dungeon("drill_high", "단기 속성반 (상급)", "refine_stone_high", 1),
     Dungeon("excavator", "세계수 굴착기지", "light", 8),
 )
 DUNGEON_BY_KEY: Final[dict[str, Dungeon]] = {dungeon.key: dungeon for dungeon in DUNGEONS}
