@@ -18,7 +18,7 @@ from typing import Any, Callable
 import economy
 import gear
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 17
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS dishes (
 );
 """
 
+GEAR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS character_gear (
+    character_id INTEGER NOT NULL,
+    slot         INTEGER NOT NULL,
+    enhance      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, slot)
+);
+"""
+
 BOARD_SCHEMA = """
 CREATE TABLE IF NOT EXISTS board_paints (
     character_id INTEGER NOT NULL,
@@ -78,8 +87,12 @@ CREATE TABLE IF NOT EXISTS users (
     eleif               INTEGER NOT NULL DEFAULT 0,
     macaron             INTEGER NOT NULL DEFAULT 0,
     shukaron            INTEGER NOT NULL DEFAULT 0,
+    refine_stone        INTEGER NOT NULL DEFAULT 0,
+    common_cert         INTEGER NOT NULL DEFAULT 0,
     apostle             INTEGER NOT NULL DEFAULT 0,
     marshmallow         INTEGER NOT NULL DEFAULT 0,
+    marshmallow_mid     INTEGER NOT NULL DEFAULT 0,
+    marshmallow_high    INTEGER NOT NULL DEFAULT 0,
     affinity            INTEGER NOT NULL DEFAULT 0,
     active_character_id INTEGER,
     created_at          INTEGER NOT NULL DEFAULT (unixepoch())
@@ -219,12 +232,16 @@ CREATE TABLE IF NOT EXISTS season_results (
 #  reward_amount, stock, per_user_limit, duration_hours)
 SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int | None, int | None]] = [
     ("모카롱 한 봉지", "사용하면 모카롱 50개", "gold", 250, "currency", "macaron", 50, None, None, None),
-    ("크레용 세트", "사용하면 크레용 40개", "gold", 400, "currency", "crayon", 40, None, None, None),
+    ("크레파스 세트", "사용하면 크레파스 40개", "gold", 400, "currency", "crayon", 40, None, None, None),
     ("슈카롱 결정", "사용하면 슈카롱 20개", "gold", 650, "currency", "shukaron", 20, None, None, None),
+    ("제련석 꾸러미", "사용하면 제련석 5개", "gold", 600, "currency", "refine_stone", 5, None, None, None),
+    ("1성 공동 교단 증명서", "사용하면 1성 공동 교단 증명서 1개", "gold", 1500, "currency", "common_cert", 1, None, None, None),
+    ("중급 마시멜로 꾸러미", "사용하면 중급 마시멜로 10개", "gold", 2500, "currency", "marshmallow_mid", 10, None, None, None),
+    ("고급 마시멜로 꾸러미", "사용하면 고급 마시멜로 5개", "gold", 6000, "currency", "marshmallow_high", 5, None, None, None),
     ("경험치 물약", "사용하면 경험치 300", "gold", 300, "xp", None, 300, None, None, None),
     ("엘리프 교환권", "사용하면 엘리프 1개", "macaron", 150, "currency", "eleif", 1, None, None, None),
     ("모카롱 특별 세트", "사용하면 모카롱 300개", "eleif", 2, "currency", "macaron", 300, None, None, None),
-    ("크레용 대용량", "사용하면 크레용 300개", "eleif", 2, "currency", "crayon", 300, None, None, None),
+    ("크레파스 대용량", "사용하면 크레파스 300개", "eleif", 2, "currency", "crayon", 300, None, None, None),
     ("한정 모카롱 상자", "재고 30개 · 1인 2회 · 7일 한정", "gold", 900, "currency", "macaron", 400, 30, 2, 168),
     ("요리 랜덤 상자", "사용하면 요리 1개를 무작위로 획득", "gold", 1200, "dish", None, 1, None, None, None),
 ]
@@ -232,9 +249,12 @@ SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int 
 # 꽃가루 전용 상점. 정원에서만 얻는 꽃가루로만 구매한다.
 POLLEN_SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int | None, int | None]] = [
     ("모카롱 꽃다발", "사용하면 모카롱 50개", "pollen", 220, "currency", "macaron", 50, None, None, None),
-    ("크레용 꽃묶음", "사용하면 크레용 40개", "pollen", 340, "currency", "crayon", 40, None, None, None),
+    ("크레파스 꽃묶음", "사용하면 크레파스 40개", "pollen", 340, "currency", "crayon", 40, None, None, None),
     ("마시멜로 솜꽃", "사용하면 마시멜로 20개", "pollen", 500, "currency", "marshmallow", 20, None, None, None),
+    ("중급 마시멜로 솜꽃", "사용하면 중급 마시멜로 10개", "pollen", 900, "currency", "marshmallow_mid", 10, None, None, None),
+    ("고급 마시멜로 솜꽃", "사용하면 고급 마시멜로 5개", "pollen", 1800, "currency", "marshmallow_high", 5, None, None, None),
     ("슈카롱 꽃열매", "사용하면 슈카롱 15개", "pollen", 600, "currency", "shukaron", 15, None, None, None),
+    ("제련석 꽃가루", "사용하면 제련석 5개", "pollen", 800, "currency", "refine_stone", 5, None, None, None),
     ("경험치 꽃가루", "사용하면 경험치 300", "pollen", 300, "xp", None, 300, None, None, None),
     ("엘리프 꽃씨", "사용하면 엘리프 1개", "pollen", 900, "currency", "eleif", 1, None, None, None),
     ("황금 꽃가루", "사용하면 골드 1,000개", "pollen", 1000, "currency", "gold", 1000, None, None, None),
@@ -299,12 +319,27 @@ class MaxGearRankReached(Exception):
     """장비 랭크가 이미 최대일 때."""
 
 
+class MaxGearEnhanceReached(Exception):
+    """장비 부위가 이미 최대 강화일 때."""
+
+
 class GardenFull(Exception):
     """정원 밭이 모두 찼을 때."""
 
 
 class BoardComplete(Exception):
     """보드의 칸을 이미 다 칠했을 때."""
+
+
+class BoardGateStarLocked(Exception):
+    """관문을 열기 위한 성급이 부족할 때."""
+
+    def __init__(self, required_star: int, current_star: int) -> None:
+        super().__init__(
+            f"board gate needs {required_star} stars, current {current_star}"
+        )
+        self.required_star = required_star
+        self.current_star = current_star
 
 
 class BoardGateLocked(Exception):
@@ -400,6 +435,7 @@ class Database:
         self.conn.executescript(DUNGEON_SCHEMA)
         self.conn.executescript(GARDEN_SCHEMA)
         self.conn.executescript(BANQUET_SCHEMA)
+        self.conn.executescript(GEAR_SCHEMA)
         self.conn.executescript(BOARD_SCHEMA)
         self.conn.execute("DROP TABLE IF EXISTS boards")
 
@@ -407,8 +443,18 @@ class Database:
         if "active_character_id" not in user_columns:
             self.conn.execute("ALTER TABLE users ADD COLUMN active_character_id INTEGER")
 
-        # v2 -> v3: 던전 재화 2종 추가 / v14 -> v15: 꽃가루 추가
-        for column in ("apostle", "marshmallow", "pollen"):
+        # v2 -> v3: 던전 재화 2종 / v14 -> v15: 꽃가루 /
+        # v15 -> v16: 공동 교단 증명서와 중급·고급 마시멜로 추가 /
+        # v16 -> v17: 장비 강화 재료(제련석) 추가.
+        for column in (
+            "apostle",
+            "marshmallow",
+            "pollen",
+            "common_cert",
+            "marshmallow_mid",
+            "marshmallow_high",
+            "refine_stone",
+        ):
             if column not in user_columns:
                 self.conn.execute(
                     f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
@@ -428,6 +474,14 @@ class Database:
             self.conn.execute(
                 "ALTER TABLE characters ADD COLUMN gear_rank INTEGER NOT NULL DEFAULT 1"
             )
+
+        # v16 -> v17: 기존 사도의 장비 6부위 행을 강화 0으로 채운다.
+        self.conn.execute(
+            "INSERT OR IGNORE INTO character_gear (character_id, slot) "
+            "SELECT characters.id, slots.slot FROM characters CROSS JOIN ("
+            "SELECT 1 AS slot UNION ALL SELECT 2 UNION ALL SELECT 3 "
+            "UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6) AS slots"
+        )
 
         # v9 -> v10: 역할군·어사이드 이름·성격
         for column, ddl in (
@@ -521,6 +575,31 @@ class Database:
                     (character_id, row["user_id"]),
                 )
 
+        # v15 -> v16: 표시명이 바뀐 상점 아이템을 기존 재고·판매기간을 잃지 않고 옮긴다.
+        # 새 이름이 이미 있으면 중복을 만들지 않도록 예전 행만 정리한다.
+        for old_name, new_name in (
+            ("크레용 세트", "크레파스 세트"),
+            ("크레용 대용량", "크레파스 대용량"),
+            ("크레용 꽃묶음", "크레파스 꽃묶음"),
+        ):
+            old = self.conn.execute(
+                "SELECT id FROM shop_items WHERE name = ?", (old_name,)
+            ).fetchone()
+            if old is None:
+                continue
+            exists = self.conn.execute(
+                "SELECT 1 FROM shop_items WHERE name = ?", (new_name,)
+            ).fetchone()
+            if exists:
+                # 새 이름이 이미 있으면 예전 행은 재고·구매 기록을 보존한 채 숨긴다.
+                self.conn.execute(
+                    "UPDATE shop_items SET enabled = 0 WHERE id = ?", (old["id"],)
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE shop_items SET name = ? WHERE id = ?", (new_name, old["id"])
+                )
+
         self._seed_items()
 
         if not self.conn.execute("SELECT 1 FROM seasons LIMIT 1").fetchone():
@@ -576,7 +655,32 @@ class Database:
         row = self.conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
         if row is None:
             raise RuntimeError(f"character row missing: {character_id}")
-        return dict(row)
+        return self._attach_gear(dict(row))
+
+    def _attach_gear(self, character: dict[str, Any]) -> dict[str, Any]:
+        """장비 6부위 강화 상태와 장비 전투력을 캐릭터 정보에 붙인다."""
+        enhances = self._gear_rows_sync(character["id"])
+        character["gear_enhance"] = dict(enhances)
+        character["gear_enhance_total"] = sum(enhances.values())
+        character["gear_power"] = gear.gear_power(
+            character.get("gear_rank", 1), enhances
+        )
+        return character
+
+    def _gear_rows_sync(self, character_id: int) -> dict[int, int]:
+        """캐릭터의 부위별 강화 단계. 없는 부위는 0으로 만들어 준다."""
+        for slot in range(1, gear.GEAR_SLOT_COUNT + 1):
+            self.conn.execute(
+                "INSERT OR IGNORE INTO character_gear (character_id, slot) VALUES (?, ?)",
+                (character_id, slot),
+            )
+        return {
+            row["slot"]: row["enhance"]
+            for row in self.conn.execute(
+                "SELECT slot, enhance FROM character_gear WHERE character_id = ?",
+                (character_id,),
+            )
+        }
 
     def _ensure_character(self, user_id: int) -> dict[str, Any]:
         user = self._ensure_user(user_id)
@@ -586,7 +690,7 @@ class Database:
                 "SELECT * FROM characters WHERE id = ? AND user_id = ?", (active_id, user_id)
             ).fetchone()
             if row is not None:
-                return dict(row)
+                return self._attach_gear(dict(row))
 
         row = self.conn.execute(
             "SELECT * FROM characters WHERE user_id = ? ORDER BY id LIMIT 1", (user_id,)
@@ -601,7 +705,7 @@ class Database:
         self.conn.execute(
             "UPDATE users SET active_character_id = ? WHERE user_id = ?", (row["id"], user_id)
         )
-        return dict(row)
+        return self._attach_gear(dict(row))
 
     def _ledger(self, user_id: int, kind: str, currency: str, amount: int, detail: str = "") -> None:
         self.conn.execute(
@@ -674,7 +778,8 @@ class Database:
         ]
         user["active_character_id"] = character["id"]
         board_power = self._board_state_sync(user_id)["power"]
-        gear_power = gear.gear_power_for_rank(character.get("gear_rank", 1))
+        character = self._attach_gear(character)
+        gear_power = character["gear_power"]
         return {
             "user": user,
             "character": character,
@@ -934,37 +1039,143 @@ class Database:
             raise
         return self._fetch_character(character["id"]), self._fetch_user(user_id)
 
+    # ------------------------------------------------------------------ 사도 장비
+
+    async def gear_state(self, user_id: int) -> dict[str, Any]:
+        return await self._run(self._gear_state_sync, user_id)
+
+    def _gear_state_sync(self, user_id: int) -> dict[str, Any]:
+        return self._gear_state_for(self._ensure_character(user_id))
+
+    def _gear_state_for(self, character: dict[str, Any]) -> dict[str, Any]:
+        """캐릭터의 장비 6부위 상태와 비용을 계산한다."""
+        rank = int(character.get("gear_rank", 1))
+        enhances = character.get("gear_enhance") or self._gear_rows_sync(character["id"])
+        slots: list[dict[str, Any]] = []
+        for slot in range(1, gear.GEAR_SLOT_COUNT + 1):
+            enhance = int(enhances.get(slot, 0))
+            slots.append(
+                {
+                    "slot": slot,
+                    "name": gear.slot_label(rank, slot),
+                    "type": gear.slot_type_name(rank, slot),
+                    "enhance": enhance,
+                    "power": gear.slot_power(rank, slot, enhance),
+                    "next_cost": (
+                        economy.gear_enhance_cost(enhance)
+                        if enhance < economy.MAX_GEAR_ENHANCE
+                        else None
+                    ),
+                }
+            )
+        return {
+            "character": character,
+            "rank": rank,
+            "max_rank": economy.MAX_GEAR_RANK,
+            "max_enhance": economy.MAX_GEAR_ENHANCE,
+            "slots": slots,
+            "power": gear.gear_power(rank, enhances),
+            "refund": {
+                "refine_stone": sum(
+                    economy.gear_enhance_refund(enhance)
+                    for enhance in enhances.values()
+                )
+            },
+            "next_rank_cost": (
+                economy.gear_rank_up_cost(rank)
+                if rank < economy.MAX_GEAR_RANK
+                else None
+            ),
+        }
+
+    async def enhance_gear(
+        self, user_id: int, slot: int, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
+        return await self._run(self._enhance_gear_sync, user_id, slot, unlimited)
+
+    def _enhance_gear_sync(
+        self, user_id: int, slot: int, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
+        if not 1 <= slot <= gear.GEAR_SLOT_COUNT:
+            raise ValueError(f"invalid gear slot: {slot}")
+        character = self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            enhances = self._gear_rows_sync(character["id"])
+            current = int(enhances.get(slot, 0))
+            if current >= economy.MAX_GEAR_ENHANCE:
+                raise MaxGearEnhanceReached
+            cost = economy.gear_enhance_cost(current)
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(
+                    user,
+                    cost,
+                    "gear_enhance",
+                    f"slot {slot} +{current}->+{current + 1}",
+                )
+            self.conn.execute(
+                "UPDATE character_gear SET enhance = enhance + 1 "
+                "WHERE character_id = ? AND slot = ?",
+                (character["id"], slot),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        state = self._gear_state_sync(user_id)
+        part = next(item for item in state["slots"] if item["slot"] == slot)
+        return state, part, cost
+
     async def upgrade_gear(
         self, user_id: int, unlimited: bool = False
-    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], dict[str, int]]:
         return await self._run(self._upgrade_gear_sync, user_id, unlimited)
 
     def _upgrade_gear_sync(
         self, user_id: int, unlimited: bool
-    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
-        self._ensure_user(user_id)
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], dict[str, int]]:
+        """6부위를 다음 랭크로 한 번에 올린다. 강화는 초기화된다."""
         character = self._ensure_character(user_id)
         self._tx_begin()
         try:
-            character = self._fetch_character(character["id"])
             rank = int(character.get("gear_rank", 1))
             if rank >= economy.MAX_GEAR_RANK:
                 raise MaxGearRankReached
-            cost = economy.gear_upgrade_cost(rank)
+            cost = economy.gear_rank_up_cost(rank)
+            enhances = self._gear_rows_sync(character["id"])
+            refund = {
+                "refine_stone": sum(
+                    economy.gear_enhance_refund(enhance)
+                    for enhance in enhances.values()
+                )
+            }
             if not unlimited:
                 user = self._fetch_user(user_id)
                 self._spend_in_tx(
-                    user, cost, "gear_upgrade", f"gear rank {rank}->{rank + 1}"
+                    user, cost, "gear_rank_up", f"gear rank {rank}->{rank + 1}"
+                )
+                self._grant_in_tx(
+                    user_id, refund, "gear_rank_up", "6부위 강화 초기화 반환"
                 )
             self.conn.execute(
                 "UPDATE characters SET gear_rank = gear_rank + 1 WHERE id = ?",
+                (character["id"],),
+            )
+            self.conn.execute(
+                "UPDATE character_gear SET enhance = 0 WHERE character_id = ?",
                 (character["id"],),
             )
             self._commit()
         except BaseException:
             self._rollback()
             raise
-        return self._fetch_character(character["id"]), self._fetch_user(user_id), cost
+        return (
+            self._fetch_character(character["id"]),
+            self._fetch_user(user_id),
+            cost,
+            refund if not unlimited else {"refine_stone": 0},
+        )
 
     # ------------------------------------------------------------------ 성장 명령
 
@@ -1720,6 +1931,7 @@ class Database:
         nodes = economy.board_nodes(gate)
         next_node = next((node for node in nodes if node.key not in own), None)
         stats = economy.board_totals(own, _shared_paints(paints, character["id"]))
+        next_gate = gate + 1 if gate < economy.BOARD_MAX_GATE else None
         return {
             "character": character,
             "gate": gate,
@@ -1729,6 +1941,10 @@ class Database:
             "next": next_node,
             "next_cost": economy.board_node_cost(next_node) if next_node else None,
             "gate_complete": next_node is None,
+            "next_gate_star": economy.BOARD_GATE_STAR.get(next_gate) if next_gate else None,
+            "next_gate_cost": (
+                dict(economy.BOARD_GATE_COSTS[next_gate]) if next_gate else None
+            ),
             "stats": stats,
             "power": economy.board_power(stats),
             "max_gate": economy.BOARD_MAX_GATE,
@@ -1826,7 +2042,9 @@ class Database:
         try:
             if not unlimited:
                 user = self._fetch_user(user_id)
-                self._spend_in_tx(user, {"crayon": cost}, "board_paint", node.key)
+                self._spend_in_tx(
+                    user, {economy.BOARD_CURRENCY: cost}, "board_paint", node.key
+                )
             self.conn.execute(
                 "INSERT OR IGNORE INTO board_paints (character_id, node_key, painted_at) "
                 "VALUES (?, ?, ?)",
@@ -1852,6 +2070,9 @@ class Database:
             raise BoardComplete
         if not state["gate_complete"]:
             raise BoardGateLocked
+        required_star = economy.BOARD_GATE_STAR[gate + 1]
+        if int(state["character"]["star"]) < required_star:
+            raise BoardGateStarLocked(required_star, int(state["character"]["star"]))
         cost = dict(economy.BOARD_GATE_COSTS[gate + 1])
         self._tx_begin()
         try:
@@ -1977,6 +2198,12 @@ class Database:
             "JOIN characters c ON c.id = u.active_character_id"
         ).fetchall()
         paints = self._board_paint_map_sync()
+        gear_rows = self.conn.execute(
+            "SELECT character_id, slot, enhance FROM character_gear"
+        ).fetchall()
+        gear_map: dict[int, dict[int, int]] = {}
+        for row in gear_rows:
+            gear_map.setdefault(row["character_id"], {})[row["slot"]] = row["enhance"]
 
         scores: list[dict[str, Any]] = []
         for user in users:
@@ -1986,7 +2213,9 @@ class Database:
                 own, _shared_paints(own_map, user["character_id"])
             )
             board_power = economy.board_power(totals)
-            gear_power = gear.gear_power_for_rank(user["gear_rank"])
+            gear_power = gear.gear_power(
+                user["gear_rank"], gear_map.get(user["character_id"], {})
+            )
             scores.append(
                 {
                     "user_id": user["user_id"],

@@ -29,7 +29,18 @@ class EconomyRulesTest(unittest.TestCase):
         self.assertGreater(result.level, 80)
 
     def test_breakthrough_costs(self) -> None:
-        self.assertEqual(economy.breakthrough_cost(1), {"gold": 500, "crayon": 50})
+        self.assertEqual(
+            economy.breakthrough_cost(1), {"gold": 30_000, "common_cert": 12}
+        )
+        self.assertEqual(
+            economy.breakthrough_cost(2), {"gold": 100_000, "apostle": 20}
+        )
+        self.assertEqual(
+            economy.breakthrough_cost(3), {"gold": 200_000, "apostle": 25}
+        )
+        self.assertEqual(
+            economy.breakthrough_cost(4), {"gold": 500_000, "apostle": 50}
+        )
         self.assertIsNone(economy.breakthrough_cost(5))
 
     def test_aside_cost(self) -> None:
@@ -69,32 +80,73 @@ class CombatPowerTest(unittest.TestCase):
         self.assertEqual(economy.skill_power(3), 750)
         self.assertEqual(economy.combat_power(10, 3, 500, 1200), 3450)
 
-    def test_gear_upgrade_cost(self) -> None:
-        self.assertEqual(economy.gear_upgrade_cost(1), {"gold": 1000, "crayon": 100})
+    def test_gear_enhance_costs(self) -> None:
         self.assertEqual(
-            economy.gear_upgrade_cost(economy.MAX_GEAR_RANK - 1),
-            {"gold": 10000, "crayon": 1000},
+            economy.gear_enhance_cost(0), {"refine_stone": 4, "gold": 20_000}
+        )
+        self.assertEqual(
+            economy.gear_enhance_cost(economy.MAX_GEAR_ENHANCE - 1),
+            {"refine_stone": 20, "gold": 100_000},
+        )
+        self.assertEqual(economy.gear_enhance_refund(5), 30)
+        self.assertEqual(economy.MAX_GEAR_ENHANCE, 5)
+
+    def test_gear_rank_up_cost(self) -> None:
+        self.assertEqual(
+            economy.gear_rank_up_cost(1), {"gold": 40_000, "refine_stone": 8}
+        )
+        self.assertEqual(
+            economy.gear_rank_up_cost(economy.MAX_GEAR_RANK - 1),
+            {"gold": 220_000, "refine_stone": 44},
         )
 
 
 class SkillRulesTest(unittest.TestCase):
-    def test_skill_cost(self) -> None:
-        self.assertEqual(economy.skill_cost(1), {"marshmallow": 5})
-        self.assertEqual(economy.skill_cost(9), {"marshmallow": 45})
-        total = sum(economy.skill_cost(level)["marshmallow"] for level in range(1, 10))
-        self.assertEqual(total, 225)
+    def test_skill_cost_table(self) -> None:
+        self.assertEqual(
+            economy.skill_cost(1), {"marshmallow": 15, "gold": 20_000}
+        )
+        self.assertEqual(
+            economy.skill_cost(4),
+            {"marshmallow": 30, "marshmallow_mid": 10, "gold": 20_000},
+        )
+        self.assertEqual(
+            economy.skill_cost(12),
+            {
+                "marshmallow": 240,
+                "marshmallow_mid": 100,
+                "marshmallow_high": 70,
+                "gold": 200_000,
+            },
+        )
+        self.assertEqual(economy.skill_cost(economy.MAX_SKILL_LEVEL), {})
+        total = sum(
+            economy.skill_cost(level)["marshmallow"]
+            for level in range(1, economy.MAX_SKILL_LEVEL)
+        )
+        self.assertEqual(total, 990)
 
     def test_skill_bonus(self) -> None:
+        self.assertEqual(economy.MAX_SKILL_LEVEL, 13)
         self.assertEqual(economy.skill_bonus_pct(1), 0)
         self.assertEqual(economy.skill_bonus_pct(5), 12)
         self.assertEqual(economy.skill_bonus_pct(10), 27)
-        self.assertEqual(economy.skill_bonus_pct(99), 27)
+        self.assertEqual(economy.skill_bonus_pct(13), 36)
+        self.assertEqual(economy.skill_bonus_pct(99), 36)
 
     def test_apply_skill_bonus(self) -> None:
         self.assertEqual(economy.apply_skill_bonus(0, 10), 0)
         self.assertEqual(economy.apply_skill_bonus(10, 1), 10)
         self.assertEqual(economy.apply_skill_bonus(10, 10), 12)
         self.assertEqual(economy.apply_skill_bonus(25, 6), 28)
+
+    def test_currency_names_follow_trickcal(self) -> None:
+        self.assertEqual(economy.CURRENCY_NAMES["crayon"], "크레파스")
+        self.assertEqual(
+            economy.CURRENCY_NAMES["common_cert"], "1성 공동 교단 증명서"
+        )
+        self.assertIn("marshmallow_mid", economy.CURRENCIES)
+        self.assertIn("marshmallow_high", economy.CURRENCIES)
 
 
 if __name__ == "__main__":

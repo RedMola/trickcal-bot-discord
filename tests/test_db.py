@@ -12,6 +12,7 @@ from db import (
     DishMissing,
     GardenFull,
     InsufficientFunds,
+    MaxGearEnhanceReached,
     MaxGearRankReached,
     MaxSkillLevelReached,
     InvalidTransfer,
@@ -53,19 +54,68 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(profile["combat_rank"]["rank"], 1)
         self.assertEqual(profile["combat_rank"]["total"], 1)
 
-    async def test_gear_upgrade_increases_power(self) -> None:
-        await self.db.add_currency(1, "gold", 10_000)
-        await self.db.add_currency(1, "crayon", 1_000)
+    async def test_new_profile_has_six_gear_slots(self) -> None:
+        state = await self.db.gear_state(1)
+        self.assertEqual(state["rank"], 1)
+        self.assertEqual(len(state["slots"]), 6)
+        self.assertEqual([slot["enhance"] for slot in state["slots"]], [0] * 6)
+        self.assertEqual(state["power"], gear.gear_power_for_rank(1))
+        self.assertEqual(state["slots"][0]["name"], gear.slot_label(1, 1))
+
+    async def test_enhance_gear_spends_stones_and_raises_power(self) -> None:
+        await self.db.add_currency(1, "gold", 30_000)
+        await self.db.add_currency(1, "refine_stone", 10)
         before = await self.db.get_profile(1)
-        updated, user, cost = await self.db.upgrade_gear(1)
+        state, part, cost = await self.db.enhance_gear(1, 1)
+        self.assertEqual(cost, economy.gear_enhance_cost(0))
+        self.assertEqual(part["enhance"], 1)
+        self.assertEqual(part["power"], gear.slot_power(1, 1, 1))
+        self.assertEqual(state["power"], gear.gear_power(1, {1: 1}))
+        after = await self.db.get_profile(1)
+        self.assertGreater(after["gear_power"], before["gear_power"])
+        self.assertEqual(after["user"]["refine_stone"], 10 - cost["refine_stone"])
+
+    async def test_enhance_gear_blocked_at_max(self) -> None:
+        await self.db.get_profile(1)
+        self.db.conn.execute(
+            "UPDATE character_gear SET enhance = ? WHERE character_id = 1",
+            (economy.MAX_GEAR_ENHANCE,),
+        )
+        self.db.conn.commit()
+        with self.assertRaises(MaxGearEnhanceReached):
+            await self.db.enhance_gear(1, 1)
+
+    async def test_gear_upgrade_increases_power(self) -> None:
+        await self.db.add_currency(1, "gold", 200_000)
+        await self.db.add_currency(1, "refine_stone", 100)
+        before = await self.db.get_profile(1)
+        updated, user, cost, refund = await self.db.upgrade_gear(1)
         self.assertEqual(updated["gear_rank"], 2)
-        self.assertEqual(cost, economy.gear_upgrade_cost(1))
+        self.assertEqual(cost, economy.gear_rank_up_cost(1))
+        self.assertEqual(refund, {"refine_stone": 0})
         self.assertEqual(
-            user["gold"], economy.STARTING_BALANCE["gold"] + 10_000 - cost["gold"]
+            user["gold"], economy.STARTING_BALANCE["gold"] + 200_000 - cost["gold"]
         )
         after = await self.db.get_profile(1)
         self.assertEqual(after["gear_power"], gear.gear_power_for_rank(2))
         self.assertGreater(after["power"], before["power"])
+
+    async def test_gear_rank_up_resets_enhance_and_refunds(self) -> None:
+        await self.db.add_currency(1, "gold", 200_000)
+        await self.db.add_currency(1, "refine_stone", 100)
+        await self.db.enhance_gear(1, 1)
+        await self.db.enhance_gear(1, 3)
+        spent = economy.gear_enhance_cost(0)["refine_stone"] * 2
+        expected_refund = {
+            "refine_stone": economy.gear_enhance_refund(1) * 2
+        }
+        updated, user, cost, refund = await self.db.upgrade_gear(1)
+        self.assertEqual(refund, expected_refund)
+        self.assertEqual(updated["gear_enhance_total"], 0)
+        self.assertEqual(
+            user["refine_stone"],
+            100 - spent - cost["refine_stone"] + refund["refine_stone"],
+        )
 
     async def test_gear_upgrade_blocked_at_max_rank(self) -> None:
         await self.db.get_profile(1)
@@ -124,7 +174,7 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_breakthrough_then_more_levels(self) -> None:
         await self.db.add_currency(1, "gold", 10**6)
-        await self.db.add_currency(1, "crayon", 10**4)
+        await self.db.add_currency(1, "common_cert", 12)
         await self.db.add_xp(1, 10**6)
         first, user = await self.db.breakthrough(1)
         self.assertEqual(first["star"], 2)
@@ -140,9 +190,10 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(second["level"], 1, "돌파 후에는 레벨이 더 오를 수 있어야 한다")
 
     async def test_breakthrough_blocked_without_funds(self) -> None:
-        await self.db.revoke_currency(1, "crayon", economy.STARTING_BALANCE["crayon"], 99, "drain")
-        with self.assertRaises(InsufficientFunds):
+        await self.db.add_currency(1, "gold", 30_000)
+        with self.assertRaises(InsufficientFunds) as raised:
             await self.db.breakthrough(1)
+        self.assertEqual(raised.exception.currency, "common_cert")
 
     async def test_aside_locked_below_five_star(self) -> None:
         await self.db.add_currency(1, "shukaron", 50)
@@ -151,7 +202,8 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_aside_levels_cost_shukaron_after_five_star(self) -> None:
         await self.db.add_currency(1, "gold", 10**6)
-        await self.db.add_currency(1, "crayon", 10**5)
+        await self.db.add_currency(1, "common_cert", 12)
+        await self.db.add_currency(1, "apostle", 95)
         await self.db.add_currency(1, "shukaron", 50)
         for _ in range(economy.MAX_STAR - 1):
             await self.db.breakthrough(1)
@@ -333,7 +385,7 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_active_characters_reports_star(self) -> None:
         await self.db.add_currency(1, "gold", 10**6)
-        await self.db.add_currency(1, "crayon", 10**4)
+        await self.db.add_currency(1, "common_cert", 12)
         await self.db.add_xp(1, 10**6)
         await self.db.add_xp(2, 10)
         rows = {row["user_id"]: row for row in await self.db.active_characters()}
@@ -375,10 +427,17 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         user = await self.db.get_user(1)
         self.assertEqual(user["apostle"], 0)
         self.assertEqual(user["marshmallow"], 0)
+        self.assertEqual(user["common_cert"], 0)
+        self.assertEqual(user["marshmallow_mid"], 0)
+        self.assertEqual(user["marshmallow_high"], 0)
         user = await self.db.add_currency(1, "apostle", 3, detail="test")
         self.assertEqual(user["apostle"], 3)
-        user = await self.db.add_currency(1, "marshmallow", 2, detail="test")
-        self.assertEqual(user["marshmallow"], 2)
+        user = await self.db.add_currency(1, "common_cert", 12, detail="test")
+        self.assertEqual(user["common_cert"], 12)
+        user = await self.db.add_currency(1, "marshmallow_mid", 10, detail="test")
+        self.assertEqual(user["marshmallow_mid"], 10)
+        user = await self.db.add_currency(1, "marshmallow_high", 5, detail="test")
+        self.assertEqual(user["marshmallow_high"], 5)
 
     async def test_cook_and_serve(self) -> None:
         await self.db.add_currency(1, "macaron", 20)
@@ -437,24 +496,34 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_skill_level_up(self) -> None:
         await self.db.add_currency(1, "marshmallow", 20)
+        await self.db.add_currency(1, "gold", 20_000)
         character, user = await self.db.level_up_skill(1)
         self.assertEqual(character["skill_level"], 2)
-        self.assertEqual(user["marshmallow"], 15)
+        self.assertEqual(user["marshmallow"], 5)
+        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"])
 
         with self.assertRaises(InsufficientFunds):
             await self.db.level_up_skill(2)
 
     async def test_skill_max_level(self) -> None:
         await self.db.get_profile(1)
-        self.db.conn.execute("UPDATE characters SET skill_level = 10 WHERE user_id = 1")
+        self.db.conn.execute(
+            "UPDATE characters SET skill_level = ? WHERE user_id = 1",
+            (economy.MAX_SKILL_LEVEL,),
+        )
+        self.db.conn.commit()
         with self.assertRaises(MaxSkillLevelReached):
             await self.db.level_up_skill(1)
 
     async def test_skill_bonus_applies_to_xp(self) -> None:
         await self.db.get_profile(1)
-        self.db.conn.execute("UPDATE characters SET skill_level = 10 WHERE user_id = 1")
+        self.db.conn.execute(
+            "UPDATE characters SET skill_level = ? WHERE user_id = 1",
+            (economy.MAX_SKILL_LEVEL,),
+        )
+        self.db.conn.commit()
         await self.db.add_xp(1, 10)
-        self.assertEqual((await self.db.get_profile(1))["character"]["xp"], 12)
+        self.assertEqual((await self.db.get_profile(1))["character"]["xp"], 13)
 
     async def test_garden_plant_and_harvest(self) -> None:
         await self.db.get_user(1)
@@ -587,6 +656,14 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(profile["user"]["apostle"], 0)
             self.assertEqual(profile["user"]["marshmallow"], 0)
             self.assertEqual(profile["user"]["pollen"], 0)
+            self.assertEqual(profile["user"]["common_cert"], 0)
+            self.assertEqual(profile["user"]["marshmallow_mid"], 0)
+            self.assertEqual(profile["user"]["marshmallow_high"], 0)
+            self.assertEqual(profile["user"]["refine_stone"], 0)
+            self.assertEqual(
+                legacy_db.conn.execute("PRAGMA user_version").fetchone()[0],
+                17,
+            )
             self.assertTrue(await legacy_db.list_items(shop="pollen"))
             self.assertEqual(profile["character"]["level"], 12)
             self.assertEqual(profile["character"]["xp"], 34)
@@ -594,6 +671,110 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(profile["character"]["aside_level"], 4)
         finally:
             await legacy_db.close()
+
+    async def test_v15_database_migration_adds_new_currencies(self) -> None:
+        legacy_path = self.directory / "v15.db"
+        connection = sqlite3.connect(legacy_path)
+        connection.executescript(
+            "CREATE TABLE users ("
+            " user_id INTEGER PRIMARY KEY, gold INTEGER NOT NULL DEFAULT 0,"
+            " pollen INTEGER NOT NULL DEFAULT 0, crayon INTEGER NOT NULL DEFAULT 0,"
+            " eleif INTEGER NOT NULL DEFAULT 0, macaron INTEGER NOT NULL DEFAULT 0,"
+            " shukaron INTEGER NOT NULL DEFAULT 0, apostle INTEGER NOT NULL DEFAULT 0,"
+            " marshmallow INTEGER NOT NULL DEFAULT 0,"
+            " affinity INTEGER NOT NULL DEFAULT 0, active_character_id INTEGER,"
+            " created_at INTEGER NOT NULL DEFAULT 0);"
+            "CREATE TABLE shop_items ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " name TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '',"
+            " price_currency TEXT NOT NULL, price_amount INTEGER NOT NULL,"
+            " reward_kind TEXT NOT NULL, reward_currency TEXT,"
+            " reward_amount INTEGER NOT NULL, stock INTEGER,"
+            " per_user_limit INTEGER, available_until INTEGER,"
+            " enabled INTEGER NOT NULL DEFAULT 1,"
+            " shop TEXT NOT NULL DEFAULT 'general');"
+            "INSERT INTO shop_items "
+            "(name, description, price_currency, price_amount, reward_kind, "
+            " reward_currency, reward_amount) "
+            "VALUES ('크레용 세트', '사용하면 크레용 40개', 'gold', 400, 'currency', "
+            " 'crayon', 40);"
+            "PRAGMA user_version = 15;"
+        )
+        connection.execute(
+            "INSERT INTO users (user_id, gold, apostle) VALUES (77, 500, 7)"
+        )
+        connection.commit()
+        connection.close()
+
+        upgraded = Database(legacy_path)
+        await upgraded.connect()
+        try:
+            profile = await upgraded.get_profile(77)
+            self.assertEqual(profile["user"]["gold"], 500)
+            self.assertEqual(profile["user"]["apostle"], 7)
+            self.assertEqual(profile["user"]["common_cert"], 0)
+            self.assertEqual(profile["user"]["marshmallow_mid"], 0)
+            self.assertEqual(profile["user"]["marshmallow_high"], 0)
+            self.assertEqual(profile["user"]["refine_stone"], 0)
+            self.assertEqual(
+                upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 17
+            )
+            names = {item["name"] for item in await upgraded.list_items()}
+            self.assertIn("1성 공동 교단 증명서", names)
+            self.assertIn("크레파스 세트", names)
+            self.assertNotIn("크레용 세트", names)
+        finally:
+            await upgraded.close()
+
+    async def test_v16_database_migration_adds_gear_slots(self) -> None:
+        legacy_path = self.directory / "v16.db"
+        connection = sqlite3.connect(legacy_path)
+        connection.executescript(
+            "CREATE TABLE users ("
+            " user_id INTEGER PRIMARY KEY, gold INTEGER NOT NULL DEFAULT 0,"
+            " pollen INTEGER NOT NULL DEFAULT 0, crayon INTEGER NOT NULL DEFAULT 0,"
+            " eleif INTEGER NOT NULL DEFAULT 0, macaron INTEGER NOT NULL DEFAULT 0,"
+            " shukaron INTEGER NOT NULL DEFAULT 0, apostle INTEGER NOT NULL DEFAULT 0,"
+            " common_cert INTEGER NOT NULL DEFAULT 0,"
+            " marshmallow INTEGER NOT NULL DEFAULT 0,"
+            " marshmallow_mid INTEGER NOT NULL DEFAULT 0,"
+            " marshmallow_high INTEGER NOT NULL DEFAULT 0,"
+            " affinity INTEGER NOT NULL DEFAULT 0, active_character_id INTEGER,"
+            " created_at INTEGER NOT NULL DEFAULT 0);"
+            "CREATE TABLE characters ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,"
+            " name TEXT NOT NULL, level INTEGER NOT NULL DEFAULT 1,"
+            " xp INTEGER NOT NULL DEFAULT 0, star INTEGER NOT NULL DEFAULT 1,"
+            " aside_level INTEGER NOT NULL DEFAULT 1,"
+            " skill_level INTEGER NOT NULL DEFAULT 1,"
+            " gear_rank INTEGER NOT NULL DEFAULT 1);"
+            "INSERT INTO users (user_id, gold, active_character_id) "
+            "VALUES (88, 500, 1);"
+            "INSERT INTO characters (id, user_id, name, gear_rank) "
+            "VALUES (1, 88, '시온', 4);"
+            "PRAGMA user_version = 16;"
+        )
+        connection.commit()
+        connection.close()
+
+        upgraded = Database(legacy_path)
+        await upgraded.connect()
+        try:
+            profile = await upgraded.get_profile(88)
+            self.assertEqual(profile["user"]["refine_stone"], 0)
+            self.assertEqual(profile["character"]["gear_rank"], 4)
+            self.assertEqual(profile["gear_power"], gear.gear_power_for_rank(4))
+            rows = upgraded.conn.execute(
+                "SELECT slot, enhance FROM character_gear "
+                "WHERE character_id = 1 ORDER BY slot"
+            ).fetchall()
+            self.assertEqual([row["slot"] for row in rows], [1, 2, 3, 4, 5, 6])
+            self.assertEqual([row["enhance"] for row in rows], [0] * 6)
+            self.assertEqual(
+                upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 17
+            )
+        finally:
+            await upgraded.close()
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""사도 보드 — 크레용(크레파스)으로 칸을 칠해 스탯을 올린다."""
+"""사도 보드 — 크레파스로 칸을 칠해 스탯을 올린다."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from discord.ext import commands
 
 import access
 import db
+import economy
 import i18n
 import ui
 
@@ -55,7 +56,7 @@ class BoardCog(commands.Cog, name="보드"):
         name=i18n.command_name("board-paint", "보드칠하기"),
         description=i18n.description(
             "Paint the next board tile with a crayon.",
-            "크레용으로 다음 보드 칸을 칠합니다.",
+            "크레파스로 다음 보드 칸을 칠합니다.",
         ),
     )
     @app_commands.checks.cooldown(5, 10.0, key=lambda i: (i.guild_id, i.user.id))
@@ -73,7 +74,8 @@ class BoardCog(commands.Cog, name="보드"):
             return
         except db.InsufficientFunds as error:
             await interaction.response.send_message(
-                f"크레용이 부족해요. 필요 **{error.required:,}** · 보유 **{error.owned:,}**",
+                f"{economy.CURRENCY_NAMES[error.currency]}이(가) 부족해요. "
+                f"필요 **{error.required:,}** · 보유 **{error.owned:,}**",
                 ephemeral=True,
             )
             return
@@ -98,6 +100,13 @@ class BoardCog(commands.Cog, name="보드"):
                 ephemeral=True,
             )
             return
+        except db.BoardGateStarLocked as error:
+            await interaction.response.send_message(
+                f"관문을 열려면 **{error.required_star}성**이 필요해요. "
+                f"현재 **{error.current_star}성**이에요. `/돌파`로 성급을 올려 주세요.",
+                ephemeral=True,
+            )
+            return
         except db.BoardComplete:
             await interaction.response.send_message(
                 "마지막 관문까지 완성했어요! 🎉", ephemeral=True
@@ -105,8 +114,8 @@ class BoardCog(commands.Cog, name="보드"):
             return
         except db.InsufficientFunds as error:
             await interaction.response.send_message(
-                f"재료가 부족해요. {error.currency} 필요 **{error.required:,}** · "
-                f"보유 **{error.owned:,}**",
+                f"재료가 부족해요. {economy.CURRENCY_NAMES[error.currency]} "
+                f"필요 **{error.required:,}** · 보유 **{error.owned:,}**",
                 ephemeral=True,
             )
             return

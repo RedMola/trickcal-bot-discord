@@ -38,6 +38,28 @@ class GearCatalogTest(unittest.TestCase):
         self.assertEqual(powers, sorted(powers))
         self.assertGreater(powers[-1], powers[0])
 
+    def test_six_slots_sum_to_rank_power(self) -> None:
+        self.assertEqual(gear.GEAR_SLOT_COUNT, 6)
+        for rank in (1, 5, 11):
+            total = sum(
+                self.catalog.slot_power(rank, slot)
+                for slot in range(1, gear.GEAR_SLOT_COUNT + 1)
+            )
+            self.assertEqual(total, self.catalog.power_for_rank(rank))
+
+    def test_slot_enhancement_increases_power(self) -> None:
+        base = self.catalog.slot_power(4, 1)
+        self.assertGreater(self.catalog.slot_power(4, 1, 5), base)
+        self.assertEqual(
+            gear.gear_power(4, {1: 1}),
+            self.catalog.power_for_rank(4) - base + self.catalog.slot_power(4, 1, 1),
+        )
+
+    def test_slot_labels_follow_item_types(self) -> None:
+        self.assertEqual(gear.slot_type_name(8, 1), "무기")
+        self.assertEqual(gear.slot_type_name(8, 5), "장신구")
+        self.assertEqual(gear.slot_label(8, 2), "2부위 · 방어구")
+
 
 if __name__ == "__main__":
     unittest.main()

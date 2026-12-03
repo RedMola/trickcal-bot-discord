@@ -17,19 +17,28 @@ CURRENCIES: Final[tuple[str, ...]] = (
     "eleif",
     "macaron",
     "shukaron",
+    "refine_stone",
+    "common_cert",
     "apostle",
     "marshmallow",
+    "marshmallow_mid",
+    "marshmallow_high",
 )
 
 CURRENCY_NAMES: Final[dict[str, str]] = {
     "gold": "골드",
     "pollen": "꽃가루",
-    "crayon": "크레용",
+    # DB 키는 기존 데이터 호환을 위해 crayon 을 유지하고 표시명만 바꾼다.
+    "crayon": "크레파스",
     "eleif": "엘리프",
     "macaron": "모카롱",
     "shukaron": "슈카롱",
+    "refine_stone": "제련석",
+    "common_cert": "1성 공동 교단 증명서",
     "apostle": "사도 증명서",
     "marshmallow": "마시멜로",
+    "marshmallow_mid": "중급 마시멜로",
+    "marshmallow_high": "고급 마시멜로",
 }
 
 STARTING_BALANCE: Final[dict[str, int]] = {
@@ -39,8 +48,12 @@ STARTING_BALANCE: Final[dict[str, int]] = {
     "eleif": 0,
     "macaron": 0,
     "shukaron": 0,
+    "refine_stone": 0,
+    "common_cert": 0,
     "apostle": 0,
     "marshmallow": 0,
+    "marshmallow_mid": 0,
+    "marshmallow_high": 0,
 }
 
 # ---------------------------------------------------------------- 권한
@@ -53,6 +66,9 @@ UNLIMITED_TRANSFER_PERMISSION: Final[str] = "administrator"
 MAX_STAR: Final[int] = 5
 MAX_ASIDE_LEVEL: Final[int] = 10
 MAX_GEAR_RANK: Final[int] = 11
+# 장비는 6부위이며 부위마다 +5까지 강화할 수 있다.
+GEAR_SLOT_COUNT: Final[int] = 6
+MAX_GEAR_ENHANCE: Final[int] = 5
 
 # 종합 전투력 가중치
 COMBAT_POWER_PER_LEVEL: Final[int] = 100
@@ -87,12 +103,13 @@ MAX_LEVEL_BY_STAR: Final[dict[int, int | None]] = {
     5: None,
 }
 
-# 돌파 비용: 현재 성급 -> 다음 성급 (크레용 + 골드)
+# 돌파 비용: 현재 성급 -> 다음 성급.
+# 실제 트릭컬처럼 1→2성은 1성 공동 교단 증명서, 2성 이상은 사도 증명서를 쓴다.
 BREAKTHROUGH_COSTS: Final[dict[int, dict[str, int]]] = {
-    1: {"gold": 500, "crayon": 50},
-    2: {"gold": 1500, "crayon": 120},
-    3: {"gold": 4000, "crayon": 300},
-    4: {"gold": 10000, "crayon": 800},
+    1: {"gold": 30_000, "common_cert": 12},
+    2: {"gold": 100_000, "apostle": 20},
+    3: {"gold": 200_000, "apostle": 25},
+    4: {"gold": 500_000, "apostle": 50},
 }
 
 # ---------------------------------------------------------------- 종합 전투력
@@ -117,10 +134,40 @@ def combat_power(level: int, skill_level: int, board_power: int, gear_power: int
     )
 
 
-def gear_upgrade_cost(rank: int) -> dict[str, int]:
-    """현재 장비 랭크에서 다음 랭크로 올리는 비용."""
-    level = max(1, min(rank, MAX_GEAR_RANK - 1))
-    return {"gold": 1000 * level, "crayon": 100 * level}
+# 장비 강화(+1~+5) 비용. 실제 트릭컬의 +1강 비용(하급 제련석 4 + 골드 20,000)을
+# 기준으로 단계마다 선형으로 올린 근사치다. 공개된 단계별 전체 표는 없다.
+GEAR_ENHANCE_COSTS: Final[dict[int, dict[str, int]]] = {
+    1: {"refine_stone": 4, "gold": 20_000},
+    2: {"refine_stone": 8, "gold": 40_000},
+    3: {"refine_stone": 12, "gold": 60_000},
+    4: {"refine_stone": 16, "gold": 80_000},
+    5: {"refine_stone": 20, "gold": 100_000},
+}
+
+
+def gear_enhance_cost(enhance: int) -> dict[str, int]:
+    """현재 강화 단계에서 다음 단계(+1)로 올리는 비용."""
+    target = max(0, min(enhance, MAX_GEAR_ENHANCE - 1)) + 1
+    return dict(GEAR_ENHANCE_COSTS[target])
+
+
+def gear_enhance_refund(enhance: int) -> int:
+    """랭크업으로 강화가 초기화될 때 돌려받는 제련석(투입량의 절반)."""
+    spent = sum(
+        GEAR_ENHANCE_COSTS[level]["refine_stone"]
+        for level in range(1, max(0, min(enhance, MAX_GEAR_ENHANCE)) + 1)
+    )
+    return spent // 2
+
+
+def gear_rank_up_cost(rank: int) -> dict[str, int]:
+    """현재 장비 랭크에서 6부위를 다음 랭크로 한 번에 올리는 비용.
+
+    실제 트릭컬은 장비 재료·도안으로 6부위를 제작하지만, 봇은 제련석과 골드로
+    단순화했다.
+    """
+    target = max(1, min(rank, MAX_GEAR_RANK - 1)) + 1
+    return {"gold": 20_000 * target, "refine_stone": 4 * target}
 
 
 # ---------------------------------------------------------------- 출석
@@ -190,7 +237,7 @@ def aside_cost(aside_level: int) -> int:
 
 
 # 레벨업 보상: 매 레벨 골드, 5레벨마다 엘리프, 10레벨마다 모카롱,
-# 15레벨마다 크레용을 추가로 지급한다.
+# 15레벨마다 크레파스를 추가로 지급한다.
 LEVEL_UP_GOLD_BASE: Final[int] = 50
 LEVEL_UP_GOLD_PER_LEVEL: Final[int] = 10
 
@@ -299,16 +346,31 @@ def dungeon_reward(elapsed_seconds: float, per_tick: int) -> tuple[int, float]:
 
 
 # ---------------------------------------------------------------- 스킬
-MAX_SKILL_LEVEL: Final[int] = 10
-SKILL_COST_CURRENCY: Final[str] = "marshmallow"
-SKILL_COST_PER_LEVEL: Final[int] = 5
+MAX_SKILL_LEVEL: Final[int] = 13
 SKILL_XP_BONUS_PCT: Final[int] = 3
+
+# 실제 트릭컬 스킬 강화표(2~13레벨). 하급 마시멜로는 기존 marshmallow 키를 쓴다.
+# 출처: 공개된 트릭컬 리바이브 스킬 강화 비용표.
+SKILL_COSTS: Final[dict[int, dict[str, int]]] = {
+    2: {"marshmallow": 15, "gold": 20_000},
+    3: {"marshmallow": 20, "gold": 20_000},
+    4: {"marshmallow": 25, "gold": 20_000},
+    5: {"marshmallow": 30, "marshmallow_mid": 10, "gold": 20_000},
+    6: {"marshmallow": 40, "marshmallow_mid": 12, "gold": 100_000},
+    7: {"marshmallow": 50, "marshmallow_mid": 14, "gold": 100_000},
+    8: {"marshmallow": 60, "marshmallow_mid": 16, "marshmallow_high": 5, "gold": 100_000},
+    9: {"marshmallow": 70, "marshmallow_mid": 18, "marshmallow_high": 10, "gold": 100_000},
+    10: {"marshmallow": 80, "marshmallow_mid": 20, "marshmallow_high": 15, "gold": 100_000},
+    11: {"marshmallow": 160, "marshmallow_mid": 40, "marshmallow_high": 30, "gold": 100_000},
+    12: {"marshmallow": 200, "marshmallow_mid": 70, "marshmallow_high": 50, "gold": 100_000},
+    13: {"marshmallow": 240, "marshmallow_mid": 100, "marshmallow_high": 70, "gold": 200_000},
+}
 
 
 def skill_cost(skill_level: int) -> dict[str, int]:
-    """다음 스킬 레벨까지 필요한 재화(마시멜로)."""
-    level = max(1, min(skill_level, MAX_SKILL_LEVEL))
-    return {SKILL_COST_CURRENCY: SKILL_COST_PER_LEVEL * level}
+    """현재 스킬 레벨에서 다음 레벨까지 필요한 재화."""
+    target = max(1, min(skill_level, MAX_SKILL_LEVEL)) + 1
+    return dict(SKILL_COSTS.get(target, {}))
 
 
 def skill_bonus_pct(skill_level: int) -> int:
@@ -392,7 +454,7 @@ GARDEN_LUCKY_MULTIPLIER: Final[int] = 2
 
 GARDEN_CROPS: Final[tuple[Crop, ...]] = (
     Crop("moka", "모카롱 새싹", 300, 30 * 60, "pollen", 360, 0.10, "\U0001F331"),
-    Crop("crayon", "크레용 꽃", 500, 120 * 60, "pollen", 700, 0.10, "\U0001F337"),
+    Crop("crayon", "크레파스 꽃", 500, 120 * 60, "pollen", 700, 0.10, "\U0001F337"),
     Crop("gold", "황금 열매", 800, 240 * 60, "pollen", 1200, 0.08, "\U0001F33B"),
     Crop("marshmallow", "마시멜로 솜", 900, 480 * 60, "pollen", 2200, 0.10, "\U0001F361"),
 )
@@ -421,7 +483,7 @@ def crop_harvest(crop: Crop, roll: float) -> tuple[int, bool]:
 # ---------------------------------------------------------------- 사도 보드
 @dataclass(frozen=True, slots=True)
 class BoardNode:
-    """보드 한 칸. 크레파스(크레용)로 칠하면 스탯이 오른다."""
+    """보드 한 칸. 크레파스로 칠하면 스탯이 오른다."""
 
     key: str
     gate: int
@@ -441,49 +503,58 @@ BOARD_STATS: Final[dict[str, str]] = {
     "p_def": "물리 방어력",
     "m_def": "마법 방어력",
 }
-# 칸 등급. 일반 칸은 칠한 사도만, 상급·특수 칸은 내 모든 사도에게 적용된다.
+# 칸 등급. 하급·중급은 칠한 사도만, 상급·최상급은 내 모든 사도에게 적용된다.
+BOARD_CURRENCY: Final[str] = "crayon"
 BOARD_GRADE_NAMES: Final[dict[str, str]] = {
-    "normal": "일반",
-    "advanced": "상급",
-    "special": "특수",
+    "lower": "하급",
+    "mid": "중급",
+    "upper": "상급",
+    "top": "최상급",
 }
-BOARD_GRADE_COST: Final[dict[str, int]] = {"normal": 10, "advanced": 40, "special": 120}
-BOARD_SHARED_GRADES: Final[tuple[str, ...]] = ("advanced", "special")
+# 1관문 기준 비용. 실제 공개 수치가 확인된 상급(3) · 최상급(2)을 기준으로
+# 하급·중급은 1·2로 두었다. 관문마다 1×/2×/3× 로 늘어난다.
+BOARD_GRADE_COST: Final[dict[str, int]] = {
+    "lower": 1,
+    "mid": 2,
+    "upper": 3,
+    "top": 2,
+}
+BOARD_SHARED_GRADES: Final[tuple[str, ...]] = ("upper", "top")
 BOARD_MAX_GATE: Final[int] = 3
-BOARD_GATE_SCALE: Final[int] = 2  # 관문이 오를수록 칸 비용이 2배씩
+BOARD_GATE_STAR: Final[dict[int, int]] = {2: 3, 3: 4}
 BOARD_GATE_COSTS: Final[dict[int, dict[str, int]]] = {
-    2: {"gold": 3000, "crayon": 300},
-    3: {"gold": 8000, "crayon": 800},
+    2: {"common_cert": 5},
+    3: {"apostle": 5},
 }
 
 BOARD_NODES: Final[tuple[BoardNode, ...]] = (
     # 1관문
-    BoardNode("g1-1", 1, 1, "crit", "normal", 8),
-    BoardNode("g1-2", 1, 2, "crit", "normal", 8),
-    BoardNode("g1-3", 1, 3, "hp", "normal", 8),
-    BoardNode("g1-4", 1, 4, "attack", "normal", 6),
-    BoardNode("g1-5", 1, 5, "crit", "advanced", 8),
-    BoardNode("g1-6", 1, 6, "attack", "normal", 6),
-    BoardNode("g1-7", 1, 7, "crit_dmg", "normal", 8),
-    BoardNode("g1-8", 1, 8, "crit_dmg_res", "special", 8),
+    BoardNode("g1-1", 1, 1, "crit", "lower", 8),
+    BoardNode("g1-2", 1, 2, "crit", "lower", 8),
+    BoardNode("g1-3", 1, 3, "hp", "mid", 8),
+    BoardNode("g1-4", 1, 4, "attack", "lower", 6),
+    BoardNode("g1-5", 1, 5, "crit", "upper", 8),
+    BoardNode("g1-6", 1, 6, "attack", "mid", 6),
+    BoardNode("g1-7", 1, 7, "crit_dmg", "lower", 8),
+    BoardNode("g1-8", 1, 8, "crit_dmg_res", "top", 8),
     # 2관문
-    BoardNode("g2-1", 2, 1, "hp", "normal", 8),
-    BoardNode("g2-2", 2, 2, "crit", "normal", 8),
-    BoardNode("g2-3", 2, 3, "crit_dmg_res", "advanced", 8),
-    BoardNode("g2-4", 2, 4, "attack", "normal", 6),
-    BoardNode("g2-5", 2, 5, "hp", "normal", 8),
-    BoardNode("g2-6", 2, 6, "attack", "advanced", 6),
-    BoardNode("g2-7", 2, 7, "crit_dmg", "special", 8),
-    BoardNode("g2-8", 2, 8, "p_def", "normal", 10),
+    BoardNode("g2-1", 2, 1, "hp", "lower", 8),
+    BoardNode("g2-2", 2, 2, "crit", "lower", 8),
+    BoardNode("g2-3", 2, 3, "crit_dmg_res", "upper", 8),
+    BoardNode("g2-4", 2, 4, "attack", "lower", 6),
+    BoardNode("g2-5", 2, 5, "hp", "mid", 8),
+    BoardNode("g2-6", 2, 6, "attack", "upper", 6),
+    BoardNode("g2-7", 2, 7, "crit_dmg", "top", 8),
+    BoardNode("g2-8", 2, 8, "p_def", "lower", 10),
     # 3관문
-    BoardNode("g3-1", 3, 1, "attack", "normal", 6),
-    BoardNode("g3-2", 3, 2, "crit", "normal", 8),
-    BoardNode("g3-3", 3, 3, "m_def", "normal", 10),
-    BoardNode("g3-4", 3, 4, "hp", "normal", 8),
-    BoardNode("g3-5", 3, 5, "hp", "advanced", 8),
-    BoardNode("g3-6", 3, 6, "crit_dmg", "normal", 8),
-    BoardNode("g3-7", 3, 7, "crit_res", "special", 8),
-    BoardNode("g3-8", 3, 8, "attack", "special", 6),
+    BoardNode("g3-1", 3, 1, "attack", "lower", 6),
+    BoardNode("g3-2", 3, 2, "crit", "mid", 8),
+    BoardNode("g3-3", 3, 3, "m_def", "lower", 10),
+    BoardNode("g3-4", 3, 4, "hp", "lower", 8),
+    BoardNode("g3-5", 3, 5, "hp", "upper", 8),
+    BoardNode("g3-6", 3, 6, "crit_dmg", "mid", 8),
+    BoardNode("g3-7", 3, 7, "crit_res", "top", 8),
+    BoardNode("g3-8", 3, 8, "attack", "top", 6),
 )
 BOARD_BY_KEY: Final[dict[str, BoardNode]] = {node.key: node for node in BOARD_NODES}
 
@@ -494,14 +565,14 @@ def board_nodes(gate: int) -> tuple[BoardNode, ...]:
 
 
 def board_node_cost(node: BoardNode) -> int:
-    """칸을 칠하는 데 드는 크레용."""
-    return BOARD_GRADE_COST[node.grade] * BOARD_GATE_SCALE ** (node.gate - 1)
+    """칸을 칠하는 데 드는 크레파스. 관문 배수는 1×/2×/3×."""
+    return BOARD_GRADE_COST[node.grade] * node.gate
 
 
 def board_node_name(node: BoardNode) -> str:
     """칸에 적힌 효과 문구."""
     label = BOARD_STATS[node.stat]
-    if node.grade == "special":
+    if node.grade == "top":
         return f"{label} {node.amount}%"
     return f"{label} +{node.amount}"
 
@@ -514,7 +585,7 @@ def board_totals(own: set[str], shared: set[str]) -> dict[str, dict[str, int]]:
 
     def apply(node: BoardNode) -> None:
         entry = totals[node.stat]
-        if node.grade == "special":
+        if node.grade == "top":
             entry["pct"] += node.amount
         else:
             entry["flat"] += node.amount

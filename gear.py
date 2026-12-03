@@ -8,12 +8,17 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from statistics import mean
 from typing import Any, Final
 
 DEFAULT_PATH: Final[Path] = Path(__file__).resolve().parent / "resources" / "trickcal_gear.json"
 MAX_RANK: Final[int] = 11
+# 사도 한 명은 장비를 6부위 착용한다.
+GEAR_SLOT_COUNT: Final[int] = 6
+# 강화 1단계마다 해당 부위 능력치가 오르는 비율(%).
+ENHANCE_PCT_PER_LEVEL: Final[int] = 20
 # 장비 능력치 합계가 보드·레벨보다 지나치게 커지지 않도록 나누는 값.
 GEAR_POWER_DIVISOR: Final[int] = 4
 
@@ -38,23 +43,36 @@ class GearCatalog:
                     if apostle["name"] not in names:
                         names.append(apostle["name"])
 
-        # 장비 랭크별 표준 전투력: 해당 랭크의 모든 사도 6부위 세트 평균.
+        # 부위별 표준 능력치: 해당 랭크에서 사도 전체의 같은 자리 장비 평균.
+        # 6부위 구성(무기·방어구·장신구)은 사도·랭크마다 달라서, 표시용 유형은
+        # 그 자리에서 가장 많이 쓰인 유형을 따른다.
+        self.slot_powers: dict[int, list[float]] = {}
+        self.slot_types: dict[int, list[str]] = {}
         self.rank_powers: dict[int, int] = {}
         for rank in range(1, MAX_RANK + 1):
-            totals: list[int] = []
+            totals: list[list[int]] = [[] for _ in range(GEAR_SLOT_COUNT)]
+            types: list[Counter[str]] = [Counter() for _ in range(GEAR_SLOT_COUNT)]
             for apostle in self.apostles:
                 rows = apostle.get("ranks", [])
                 if rank > len(rows):
                     continue
-                totals.append(
-                    sum(
-                        sum(self._items_by_ref[ref].get("stats", {}).values())
-                        for ref in rows[rank - 1]
-                        if ref in self._items_by_ref
-                    )
-                )
-            self.rank_powers[rank] = (
-                round(mean(totals) / GEAR_POWER_DIVISOR) if totals else 0
+                for index, ref in enumerate(rows[rank - 1][:GEAR_SLOT_COUNT]):
+                    item = self._items_by_ref.get(ref)
+                    if item is None:
+                        continue
+                    totals[index].append(sum(item.get("stats", {}).values()))
+                    types[index][item["slot"]] += 1
+            self.slot_powers[rank] = [
+                mean(values) / GEAR_POWER_DIVISOR if values else 0.0
+                for values in totals
+            ]
+            self.slot_types[rank] = [
+                (counter.most_common(1)[0][0] if counter else "weapon")
+                for counter in types
+            ]
+            # 6부위를 모두 합친 표준 전투력(강화 전).
+            self.rank_powers[rank] = sum(
+                round(power) for power in self.slot_powers[rank]
             )
 
     @classmethod
@@ -104,8 +122,37 @@ class GearCatalog:
         return self.slots.get(slot, slot)
 
     def power_for_rank(self, rank: int) -> int:
-        """장비 랭크가 기여하는 표준 전투력."""
+        """장비 랭크가 기여하는 표준 전투력(강화 전)."""
         return self.rank_powers.get(max(1, min(int(rank), MAX_RANK)), 0)
+
+    def slot_type(self, rank: int, slot: int) -> str:
+        """해당 랭크·부위에서 가장 많이 쓰인 장비 유형 키."""
+        rank = max(1, min(int(rank), MAX_RANK))
+        index = max(1, min(int(slot), GEAR_SLOT_COUNT)) - 1
+        return self.slot_types.get(rank, ["weapon"] * GEAR_SLOT_COUNT)[index]
+
+    def slot_type_name(self, rank: int, slot: int) -> str:
+        """해당 랭크·부위의 장비 유형 표시명(무기·방어구·장신구)."""
+        return self.slot_name(self.slot_type(rank, slot))
+
+    def slot_label(self, rank: int, slot: int) -> str:
+        return f"{max(1, min(int(slot), GEAR_SLOT_COUNT))}부위 · {self.slot_type_name(rank, slot)}"
+
+    def slot_power(self, rank: int, slot: int, enhance: int = 0) -> int:
+        """해당 랭크·부위의 표준 능력치. 강화 단계마다 20%씩 오른다."""
+        rank = max(1, min(int(rank), MAX_RANK))
+        index = max(1, min(int(slot), GEAR_SLOT_COUNT)) - 1
+        base = self.slot_powers.get(rank, [0.0] * GEAR_SLOT_COUNT)[index]
+        bonus = 100 + ENHANCE_PCT_PER_LEVEL * max(0, int(enhance))
+        return round(base * bonus / 100)
+
+    def gear_power(self, rank: int, enhances: dict[int, int] | None = None) -> int:
+        """6부위 강화 단계를 반영한 장비 전투력."""
+        values = enhances or {}
+        return sum(
+            self.slot_power(rank, slot, values.get(slot, 0))
+            for slot in range(1, GEAR_SLOT_COUNT + 1)
+        )
 
     # ------------------------------------------------------------------ 검색
 
@@ -162,5 +209,23 @@ def catalog() -> GearCatalog:
 
 
 def gear_power_for_rank(rank: int) -> int:
-    """장비 랭크의 표준 전투력."""
+    """장비 랭크의 표준 전투력(강화 전)."""
     return catalog().power_for_rank(rank)
+
+
+def slot_power(rank: int, slot: int, enhance: int = 0) -> int:
+    """해당 랭크·부위의 표준 능력치."""
+    return catalog().slot_power(rank, slot, enhance)
+
+
+def slot_type_name(rank: int, slot: int) -> str:
+    return catalog().slot_type_name(rank, slot)
+
+
+def slot_label(rank: int, slot: int) -> str:
+    return catalog().slot_label(rank, slot)
+
+
+def gear_power(rank: int, enhances: dict[int, int] | None = None) -> int:
+    """6부위 강화 단계를 반영한 장비 전투력."""
+    return catalog().gear_power(rank, enhances)

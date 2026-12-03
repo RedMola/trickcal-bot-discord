@@ -174,7 +174,10 @@ class EconomyCog(commands.Cog, name="경제"):
 
     @app_commands.command(
         name=i18n.command_name("breakthrough", "돌파"),
-        description=i18n.description("Raise star grade with gold and crayons.", "크레용과 골드로 성급을 올립니다."),
+        description=i18n.description(
+            "Raise star grade with gold and certificates.",
+            "골드와 교단·사도 증명서로 성급을 올립니다.",
+        ),
     )
     @app_commands.checks.cooldown(2, 5.0, key=lambda i: (i.guild_id, i.user.id))
     @app_commands.guild_only()

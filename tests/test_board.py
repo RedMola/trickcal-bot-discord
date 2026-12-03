@@ -3,7 +3,13 @@ import tempfile
 import unittest
 
 import economy
-from db import BoardComplete, BoardGateLocked, Database, InsufficientFunds
+from db import (
+    BoardComplete,
+    BoardGateLocked,
+    BoardGateStarLocked,
+    Database,
+    InsufficientFunds,
+)
 
 
 class BoardRulesTest(unittest.TestCase):
@@ -18,11 +24,21 @@ class BoardRulesTest(unittest.TestCase):
                 self.assertIn(node.stat, economy.BOARD_STATS)
                 self.assertIn(node.grade, economy.BOARD_GRADE_NAMES)
 
+    def test_four_grades(self) -> None:
+        self.assertEqual(
+            list(economy.BOARD_GRADE_NAMES.values()),
+            ["하급", "중급", "상급", "최상급"],
+        )
+        self.assertEqual(economy.BOARD_CURRENCY, "crayon")
+
     def test_cost_scales_by_gate(self) -> None:
-        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g1-1"]), 10)
-        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g1-5"]), 40)
-        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g2-1"]), 20)
-        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g3-8"]), 480)
+        # 공개된 실제 값: 상급 3/6/9, 최상급 2/4/6.
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g1-1"]), 1)
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g1-5"]), 3)
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g2-1"]), 2)
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g2-3"]), 6)
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g3-8"]), 6)
+        self.assertEqual(economy.board_node_cost(economy.BOARD_BY_KEY["g3-5"]), 9)
 
     def test_totals_own_and_shared(self) -> None:
         totals = economy.board_totals({"g1-1", "g1-5"}, {"g1-5", "g2-6"})
@@ -65,7 +81,7 @@ class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["gate_painted"], 0)
         self.assertEqual(state["gate_total"], 8)
         self.assertEqual(state["next"].key, "g1-1")
-        self.assertEqual(state["next_cost"], 10)
+        self.assertEqual(state["next_cost"], 1)
         self.assertEqual(state["power"], 0)
 
     async def test_paint_spends_crayons_and_advances(self) -> None:
@@ -75,7 +91,7 @@ class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(node.key, "g1-1")
         self.assertEqual(state["next"].key, "g1-2")
         self.assertEqual(state["gate_painted"], 1)
-        self.assertEqual((await self.db.get_user(1))["crayon"], before - 10)
+        self.assertEqual((await self.db.get_user(1))["crayon"], before - 1)
         self.assertEqual(state["stats"]["crit"]["total"], 8)
 
     async def test_paint_without_crayons(self) -> None:
@@ -88,9 +104,17 @@ class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BoardGateLocked):
             await self.db.open_board_gate(1, unlimited=True)
 
+    async def test_gate_requires_star(self) -> None:
+        for _ in range(8):
+            await self.db.paint_board(1, unlimited=True)
+        with self.assertRaises(BoardGateStarLocked):
+            await self.db.open_board_gate(1, unlimited=True)
+
     async def test_open_gate_after_painting(self) -> None:
         for _ in range(8):
             await self.db.paint_board(1, unlimited=True)
+        self.db.conn.execute("UPDATE characters SET star = 3 WHERE user_id = 1")
+        self.db.conn.commit()
         state = await self.db.board_state(1)
         self.assertTrue(state["gate_complete"])
         with self.assertRaises(BoardComplete):
@@ -98,9 +122,10 @@ class BoardDatabaseTest(unittest.IsolatedAsyncioTestCase):
         state, gate, cost = await self.db.open_board_gate(1, unlimited=True)
         self.assertEqual(gate, 2)
         self.assertEqual(cost, economy.BOARD_GATE_COSTS[2])
+        self.assertEqual(cost, {"common_cert": 5})
         self.assertEqual(state["gate"], 2)
         self.assertEqual(state["next"].key, "g2-1")
-        self.assertEqual(state["next_cost"], 20)
+        self.assertEqual(state["next_cost"], 2)
 
     async def test_board_power_matches_state(self) -> None:
         for _ in range(3):

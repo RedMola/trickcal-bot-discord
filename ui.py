@@ -31,6 +31,8 @@ KIND_LABELS = {
     "affinity": "호감도 상승",
     "board_paint": "보드 칠하기",
     "board_gate": "관문 개방",
+    "gear_enhance": "장비 강화",
+    "gear_rank_up": "장비 랭크업",
 }
 
 
@@ -95,12 +97,48 @@ def skill_text(character: dict[str, Any]) -> str:
 
 
 def gear_text(character: dict[str, Any]) -> str:
-    """장비 랭크와 장비 전투력."""
+    """장비 랭크·6부위 강화·장비 전투력."""
     rank = max(1, min(int(character.get("gear_rank", 1)), economy.MAX_GEAR_RANK))
+    enhance_total = int(character.get("gear_enhance_total", 0) or 0)
+    power = int(character.get("gear_power", 0) or 0)
     return (
         f"장비 **RANK {rank}** / {economy.MAX_GEAR_RANK}"
-        f" · 전투력 +{format_number(gear.gear_power_for_rank(rank))}"
+        f" · 6부위 강화 +{enhance_total}"
+        f" · 전투력 +{format_number(power)}"
     )
+
+
+def gear_embed(state: dict[str, Any]) -> discord.Embed:
+    """내 사도의 장비 6부위 상태."""
+    embed = discord.Embed(
+        title=f"장비 · {state['character']['name']}",
+        description=(
+            f"RANK **{state['rank']}** / {state['max_rank']} · 6부위"
+            f" · 장비 전투력 **{format_number(state['power'])}**"
+        ),
+        colour=0x8AC6D1,
+    )
+    for slot in state["slots"]:
+        lines = [
+            f"강화 **+{slot['enhance']}** / {state['max_enhance']}",
+            f"전투력 {format_number(slot['power'])}",
+        ]
+        if slot["next_cost"]:
+            lines.append(f"다음 강화: {cost_text(slot['next_cost'])}")
+        else:
+            lines.append("최대 강화")
+        embed.add_field(name=slot["name"], value="\n".join(lines), inline=True)
+    if state["next_rank_cost"]:
+        embed.add_field(
+            name=f"랭크업 {state['rank']} → {state['rank'] + 1}",
+            value=(
+                f"{cost_text(state['next_rank_cost'])}\n"
+                "6부위 강화가 초기화되고 제련석 절반을 돌려받아요."
+            ),
+            inline=False,
+        )
+    embed.set_footer(text="장비 능력치는 랭크별 사도 104명 같은 부위 평균입니다")
+    return embed
 
 
 def wallet_embed(
@@ -510,7 +548,7 @@ def board_embed(state: dict[str, Any]) -> discord.Embed:
                 mark = "👉"
             else:
                 mark = "▫️"
-            prefix = {"advanced": "🔷", "special": "⭐"}.get(node.grade, "")
+            prefix = {"upper": "🔷", "top": "⭐"}.get(node.grade, "")
             marks.append(f"{mark}{prefix}{economy.board_node_name(node)}")
         embed.add_field(name=f"{number}관문", value=" · ".join(marks), inline=False)
 
@@ -529,11 +567,27 @@ def board_embed(state: dict[str, Any]) -> discord.Embed:
             value=(
                 f"{economy.board_node_name(state['next'])} "
                 f"({economy.BOARD_GRADE_NAMES[state['next'].grade]})\n"
-                f"크레용 {format_number(state['next_cost'])} · `/보드칠하기`"
+                f"크레파스 {format_number(state['next_cost'])} · `/보드칠하기`"
             ),
             inline=True,
         )
-    embed.set_footer(text="🔷상급 · ⭐특수 칸은 내 모든 사도에게 적용돼요")
+    elif state.get("next_gate_star"):
+        required = state["next_gate_star"]
+        current = int(state["character"]["star"])
+        condition = (
+            f"{required}성 조건 충족"
+            if current >= required
+            else f"**{required}성 필요** · 현재 {current}성"
+        )
+        embed.add_field(
+            name="다음 관문",
+            value=(
+                f"{condition}\n{cost_text(state.get('next_gate_cost') or {})}\n"
+                "`/보드관문`"
+            ),
+            inline=True,
+        )
+    embed.set_footer(text="🔷상급 · ⭐최상급 칸은 내 모든 사도에게 적용돼요")
     return embed
 
 
@@ -544,7 +598,8 @@ def board_paint_embed(state: dict[str, Any], node: economy.BoardNode) -> discord
         description=(
             f"{state['gate']}관문 **{state['gate_painted']}/{state['gate_total']}** 칸 · "
             f"전투력 **{format_number(state['power'])}**\n"
-            f"크레용 **{format_number(economy.board_node_cost(node))}** 사용"
+            f"{economy.CURRENCY_NAMES[economy.BOARD_CURRENCY]} "
+            f"**{format_number(economy.board_node_cost(node))}** 사용"
         ),
         colour=0x9B8CFF,
     )
@@ -553,7 +608,8 @@ def board_paint_embed(state: dict[str, Any], node: economy.BoardNode) -> discord
             name="다음 칸",
             value=(
                 f"{economy.board_node_name(state['next'])} · "
-                f"크레용 {format_number(state['next_cost'])}"
+                f"{economy.CURRENCY_NAMES[economy.BOARD_CURRENCY]} "
+                f"{format_number(state['next_cost'])}"
             ),
             inline=False,
         )
@@ -572,7 +628,7 @@ def board_gate_embed(gate: int, cost: dict[str, int]) -> discord.Embed:
         title=f"{gate}관문 개방",
         description=(
             f"재료 {cost_text(cost)} 사용\n"
-            f"{gate}관문은 칸마다 크레용이 **{economy.BOARD_GATE_SCALE}배** 더 들어요.\n"
+            "관문이 오를수록 칸 비용이 **1×/2×/3×** 로 늘어나요.\n"
             f"`/보드칠하기`로 이어서 칠해 보세요."
         ),
         colour=0x9B8CFF,

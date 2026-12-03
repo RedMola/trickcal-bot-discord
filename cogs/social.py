@@ -213,7 +213,10 @@ class SocialCog(commands.Cog, name="소셜"):
         )
         embed.add_field(
             name="4. 성장",
-            value="`/돌파` · `/어사이드` · `/스킬` · `/장비강화` · `/보드칠하기`",
+            value=(
+                "`/돌파` · `/어사이드` · `/스킬` · `/장비강화` · "
+                "`/장비랭크업` · `/내장비` · `/보드칠하기`"
+            ),
             inline=False,
         )
         embed.add_field(
