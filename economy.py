@@ -428,7 +428,7 @@ DUNGEONS: Final[tuple[Dungeon, ...]] = (
     Dungeon("clone", "클론 팩토리", "apostle", 1),
     Dungeon("sugarfree", "슈가 프리", "marshmallow", 3),
     Dungeon("forge", "장비 제련소", "refine_stone", 3),
-    Dungeon("excavator", "세계수 굴착기지", "light", 2),
+    Dungeon("excavator", "세계수 굴착기지", "light", 8),
 )
 DUNGEON_BY_KEY: Final[dict[str, Dungeon]] = {dungeon.key: dungeon for dungeon in DUNGEONS}
 
@@ -760,11 +760,18 @@ PLAZA_WHISTLE: Final[str] = "whistle"
 # 빛나라 사도(보너스 2배) 지정 비용. 실제는 호루라기 300개지만 봇 수급에 맞춰 줄였다.
 PLAZA_SHINE_WHISTLE_COST: Final[int] = 30
 PLAZA_SHINE_MULTIPLIER: Final[int] = 2
+# 레벨당 빛 비용 단위(실제 ×10 → 봇 ×2). 1트랙 Lv.99 = 9,900빛.
+PLAZA_COST_UNIT: Final[int] = 2
 
 
 def plaza_level_cost(level: int) -> int:
-    """다음 광장 레벨에 필요한 빛. 실제 규칙(빛 레벨 × 10)을 따른다."""
-    return (max(int(level), 0) + 1) * 10
+    """다음 광장 레벨에 필요한 빛.
+
+    실제 규칙은 빛 레벨 × 10 이지만, 그대로 쓰면 1트랙 Lv.99 에 49,500빛이 들어
+    봇의 다른 재화 규모(스킬 마시멜로 990 등)와 100배 이상 벌어진다.
+    광장 전체를 3~4개월 목표로 맞추기 위해 레벨당 단위를 2로 줄였다.
+    """
+    return (max(int(level), 0) + 1) * PLAZA_COST_UNIT
 
 
 def plaza_bonus(stat_key: str, level: int, shining: bool = False) -> int:

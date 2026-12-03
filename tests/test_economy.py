@@ -195,11 +195,16 @@ class PlazaRulesTest(unittest.TestCase):
         self.assertEqual(economy.PLAZA_MAX_LEVEL, 99)
 
     def test_plaza_level_cost(self) -> None:
-        self.assertEqual(economy.plaza_level_cost(0), 10)
-        self.assertEqual(economy.plaza_level_cost(12), 130)
+        self.assertEqual(economy.plaza_level_cost(0), 2)
+        self.assertEqual(economy.plaza_level_cost(12), 26)
         self.assertEqual(
-            sum(economy.plaza_level_cost(level) for level in range(3)), 60
+            sum(economy.plaza_level_cost(level) for level in range(3)), 12
         )
+        total = sum(
+            economy.plaza_level_cost(level)
+            for level in range(economy.PLAZA_MAX_LEVEL)
+        )
+        self.assertEqual(total, 9_900)
 
     def test_plaza_bonus_and_shining(self) -> None:
         self.assertEqual(economy.plaza_bonus("attack", 3), 6)

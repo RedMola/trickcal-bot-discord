@@ -187,7 +187,7 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["shining"], None)
         await self.db.add_currency(1, "light", 100)
         state, cost = await self.db.plaza_level_up(1, "attack")
-        self.assertEqual(cost, {"light": 10})
+        self.assertEqual(cost, {"light": 2})
         self.assertEqual(state["power"], 2)
         self.assertEqual((await self.db.get_profile(1))["plaza_power"], 2)
 
