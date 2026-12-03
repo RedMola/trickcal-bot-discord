@@ -127,6 +127,21 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(MaxGearRankReached):
             await self.db.upgrade_gear(1)
 
+    async def test_gear_rank_up_gate_can_be_disabled(self) -> None:
+        await self.db.get_profile(1)
+        self.db.conn.execute(
+            "UPDATE characters SET gear_rank = 5 WHERE user_id = 1"
+        )
+        self.db.conn.commit()
+        await self.db.add_currency(1, "gold", 500_000)
+        await self.db.add_currency(1, "refine_stone_mid", 100)
+        state = await self.db.gear_state(1, level_gate=False)
+        self.assertEqual(state["next_rank_level"], 0)
+        updated, _user, _cost, _refund = await self.db.upgrade_gear(
+            1, level_gate=False
+        )
+        self.assertEqual(updated["gear_rank"], 6)
+
     async def test_gear_rank_up_needs_character_level(self) -> None:
         await self.db.get_profile(1)
         self.db.conn.execute(

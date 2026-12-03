@@ -1074,13 +1074,19 @@ class Database:
 
     # ------------------------------------------------------------------ 사도 장비
 
-    async def gear_state(self, user_id: int) -> dict[str, Any]:
-        return await self._run(self._gear_state_sync, user_id)
+    async def gear_state(
+        self, user_id: int, level_gate: bool = True
+    ) -> dict[str, Any]:
+        return await self._run(self._gear_state_sync, user_id, level_gate)
 
-    def _gear_state_sync(self, user_id: int) -> dict[str, Any]:
-        return self._gear_state_for(self._ensure_character(user_id))
+    def _gear_state_sync(
+        self, user_id: int, level_gate: bool = True
+    ) -> dict[str, Any]:
+        return self._gear_state_for(self._ensure_character(user_id), level_gate)
 
-    def _gear_state_for(self, character: dict[str, Any]) -> dict[str, Any]:
+    def _gear_state_for(
+        self, character: dict[str, Any], level_gate: bool = True
+    ) -> dict[str, Any]:
         """캐릭터의 장비 6부위 상태와 비용을 계산한다."""
         rank = int(character.get("gear_rank", 1))
         enhances = character.get("gear_enhance") or self._gear_rows_sync(character["id"])
@@ -1110,7 +1116,9 @@ class Database:
             "slots": slots,
             "power": gear.gear_power(rank, enhances),
             "refund": economy.gear_refund_total(rank, list(enhances.values())),
-            "next_rank_level": economy.gear_rank_level_required(rank),
+            "next_rank_level": (
+                economy.gear_rank_level_required(rank) if level_gate else 0
+            ),
             "next_rank_cost": (
                 economy.gear_rank_up_cost(rank)
                 if rank < economy.MAX_GEAR_RANK
@@ -1161,12 +1169,14 @@ class Database:
         return state, part, cost
 
     async def upgrade_gear(
-        self, user_id: int, unlimited: bool = False
+        self, user_id: int, unlimited: bool = False, level_gate: bool = True
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], dict[str, int]]:
-        return await self._run(self._upgrade_gear_sync, user_id, unlimited)
+        return await self._run(
+            self._upgrade_gear_sync, user_id, unlimited, level_gate
+        )
 
     def _upgrade_gear_sync(
-        self, user_id: int, unlimited: bool
+        self, user_id: int, unlimited: bool, level_gate: bool = True
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], dict[str, int]]:
         """6부위를 다음 랭크로 한 번에 올린다. 강화는 초기화된다."""
         character = self._ensure_character(user_id)
@@ -1177,7 +1187,7 @@ class Database:
                 raise MaxGearRankReached
             required = economy.gear_rank_level_required(rank)
             level = int(character.get("level", 1))
-            if level < required:
+            if level_gate and level < required:
                 raise GearLevelTooLow(required, level)
             cost = economy.gear_rank_up_cost(rank)
             enhances = self._gear_rows_sync(character["id"])

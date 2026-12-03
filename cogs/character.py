@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import access
+from config import settings
 import economy
 import gear
 import i18n
@@ -156,7 +157,9 @@ class GearRankUpView(discord.ui.View):
         unlimited = access.has_unlimited_currency(interaction.user)
         try:
             character, _user, cost, refund = await self.cog.bot.db.upgrade_gear(
-                self.user_id, unlimited=unlimited
+                self.user_id,
+                unlimited=unlimited,
+                level_gate=settings.gear_rank_level_gate,
             )
         except GearLevelTooLow as exc:
             await interaction.response.send_message(
@@ -346,7 +349,9 @@ class CharacterCog(commands.Cog, name="사도"):
     )
     @app_commands.guild_only()
     async def my_gear(self, interaction: discord.Interaction) -> None:
-        state = await self.bot.db.gear_state(interaction.user.id)
+        state = await self.bot.db.gear_state(
+            interaction.user.id, level_gate=settings.gear_rank_level_gate
+        )
         await interaction.response.send_message(embed=ui.gear_embed(state), ephemeral=True)
 
     @app_commands.command(
@@ -408,7 +413,9 @@ class CharacterCog(commands.Cog, name="사도"):
     @app_commands.checks.cooldown(2, 5.0, key=lambda i: (i.guild_id, i.user.id))
     @app_commands.guild_only()
     async def gear_rank_up(self, interaction: discord.Interaction) -> None:
-        state = await self.bot.db.gear_state(interaction.user.id)
+        state = await self.bot.db.gear_state(
+            interaction.user.id, level_gate=settings.gear_rank_level_gate
+        )
         if state["next_rank_cost"] is None:
             await interaction.response.send_message(
                 f"장비가 이미 최대 랭크(**RANK {economy.MAX_GEAR_RANK}**)예요.",

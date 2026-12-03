@@ -59,6 +59,8 @@ class Settings:
     # 같은 사용자에게 경험치를 주는 최소 간격(초)
     xp_cooldown: int = _int_env("XP_COOLDOWN_SECONDS", 60) or 60
     levelup_announce: bool = _bool_env("LEVELUP_ANNOUNCE", True)
+    # 장비 랭크업 사도 레벨 게이트 (기본 켜짐)
+    gear_rank_level_gate: bool = _bool_env("GEAR_RANK_LEVEL_GATE", True)
     log_level: str = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
 
 

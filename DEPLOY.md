@@ -45,6 +45,7 @@ INFO trickcal: <봇이름> 로그인 완료
 | `BACKUP_KEEP` | | 보관할 백업 개수 (기본 7) |
 | `XP_MIN` / `XP_MAX` / `XP_COOLDOWN_SECONDS` | | 채팅 경험치 범위·쿨다운 |
 | `LEVELUP_ANNOUNCE` | | 레벨업 알림 기본값 (`/설정`으로 서버별 덮어쓰기) |
+| `GEAR_RANK_LEVEL_GATE` | | 장비 랭크업 사도 레벨 게이트 (기본 `true`, `false`면 레벨 조건 없음) |
 | `LOG_LEVEL` | | `INFO` 기본 |
 
 ## 4. Docker 없이 (systemd)
