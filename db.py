@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import economy
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -179,7 +179,8 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     welcome_channel_id  INTEGER,
     leave_channel_id    INTEGER,
     welcome_message     TEXT,
-    leave_message       TEXT
+    leave_message       TEXT,
+    onboarding_enabled  INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS guild_role_mappings (
@@ -419,6 +420,7 @@ class Database:
             ("leave_channel_id", "INTEGER"),
             ("welcome_message", "TEXT"),
             ("leave_message", "TEXT"),
+            ("onboarding_enabled", "INTEGER NOT NULL DEFAULT 1"),
         ):
             if column not in guild_settings_columns:
                 self.conn.execute(f"ALTER TABLE guild_settings ADD COLUMN {column} {ddl}")
@@ -648,48 +650,60 @@ class Database:
             )
         ]
 
-    async def create_character(
+    async def update_apostle(
         self,
         user_id: int,
-        name: str,
-        role_class: str = economy.DEFAULT_CLASS,
-        aside_name: str = "",
-        personality: str = economy.DEFAULT_PERSONALITY,
+        *,
+        name: str | None = None,
+        role_class: str | None = None,
+        aside_name: str | None = None,
+        personality: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         return await self._run(
-            self._create_character_sync, user_id, name, role_class, aside_name, personality
+            self._update_apostle_sync, user_id, name, role_class, aside_name, personality
         )
 
-    def _create_character_sync(
+    def _update_apostle_sync(
         self,
         user_id: int,
-        name: str,
-        role_class: str,
-        aside_name: str,
-        personality: str,
+        name: str | None,
+        role_class: str | None,
+        aside_name: str | None,
+        personality: str | None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """한 사람의 캐릭터(1개)를 정한다. 이미 있으면 그 캐릭터를 다시 설정한다."""
-        name = name.strip()
-        aside_name = aside_name.strip()
-        if not name or len(name) > 20:
-            raise ValueError("캐릭터 이름은 1~20자여야 해요.")
-        if len(aside_name) > 20:
-            raise ValueError("어사이드 이름은 20자까지 정할 수 있어요.")
-        if role_class not in economy.CHARACTER_CLASSES:
-            raise ValueError(
-                "역할군은 " + ", ".join(economy.CHARACTER_CLASSES) + " 중에서 골라 주세요."
-            )
-        if personality not in economy.CHARACTER_PERSONALITIES:
-            raise ValueError(
-                "성격은 " + ", ".join(economy.CHARACTER_PERSONALITIES) + " 중에서 골라 주세요."
-            )
-
+        """유저 한 명의 사도 설정을 바꾼다. 넘기지 않은 값은 유지한다."""
         character = self._ensure_character(user_id)
-        self.conn.execute(
-            "UPDATE characters SET name = ?, role_class = ?, aside_name = ?, personality = ? "
-            "WHERE id = ?",
-            (name, role_class, aside_name, personality, character["id"]),
-        )
+        updates: dict[str, Any] = {}
+
+        if name is not None:
+            name = name.strip()
+            if not name or len(name) > 20:
+                raise ValueError("사도 이름은 1~20자여야 해요.")
+            updates["name"] = name
+        if aside_name is not None:
+            aside_name = aside_name.strip()
+            if len(aside_name) > 20:
+                raise ValueError("어사이드 이름은 20자까지 정할 수 있어요.")
+            updates["aside_name"] = aside_name
+        if role_class is not None:
+            if role_class not in economy.CHARACTER_CLASSES:
+                raise ValueError(
+                    "역할군은 " + ", ".join(economy.CHARACTER_CLASSES) + " 중에서 골라 주세요."
+                )
+            updates["role_class"] = role_class
+        if personality is not None:
+            if personality not in economy.CHARACTER_PERSONALITIES:
+                raise ValueError(
+                    "성격은 " + ", ".join(economy.CHARACTER_PERSONALITIES) + " 중에서 골라 주세요."
+                )
+            updates["personality"] = personality
+
+        if updates:
+            assignments = ", ".join(f"{key} = ?" for key in updates)
+            self.conn.execute(
+                f"UPDATE characters SET {assignments} WHERE id = ?",
+                (*updates.values(), character["id"]),
+            )
         return self._fetch_character(character["id"]), self._fetch_user(user_id)
 
     def _set_active_character_sync(self, user_id: int, character_id: int) -> dict[str, Any]:
@@ -1859,16 +1873,19 @@ class Database:
                 "leave_channel_id": None,
                 "welcome_message": None,
                 "leave_message": None,
+                "onboarding_enabled": 1,
             }
         result = dict(row)
         for key in ("welcome_channel_id", "leave_channel_id", "welcome_message", "leave_message"):
             result.setdefault(key, None)
+        result.setdefault("onboarding_enabled", 1)
         return result
 
     def _update_guild_settings_sync(self, guild_id: int, fields: dict[str, Any]) -> dict[str, Any]:
         allowed = {
             "announce_channel_id", "xp_cooldown", "levelup_announce",
             "welcome_channel_id", "leave_channel_id", "welcome_message", "leave_message",
+            "onboarding_enabled",
         }
         updates = {key: value for key, value in fields.items() if key in allowed}
         if not updates:

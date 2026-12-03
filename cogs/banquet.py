@@ -1,4 +1,4 @@
-"""연회장 — 요리를 만들어 캐릭터에게 대접하고 호감도를 올린다."""
+"""연회장 — 요리를 만들어 사도에게 대접하고 호감도를 올린다."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class BanquetCog(commands.Cog, name="연회장"):
             description=(
                 f"재료 {ui.cost_text(recipe.costs)} 사용 · "
                 f"보유 **{stock.get(recipe.key, 0)}개**\n"
-                "`/연회`로 캐릭터에게 대접해 보세요."
+                "`/연회`로 사도에게 대접해 보세요."
             ),
             colour=0xE8B4B8,
         )
@@ -73,7 +73,7 @@ class BanquetCog(commands.Cog, name="연회장"):
     @app_commands.command(
         name=i18n.command_name("banquet", "연회"),
         description=i18n.description(
-            "Serve a dish to a character.", "요리를 캐릭터에게 대접해 호감도를 올립니다."
+            "Serve a dish to your apostle.", "요리를 사도에게 대접해 호감도를 올립니다."
         ),
     )
     @app_commands.describe(dish="대접할 요리")
@@ -98,7 +98,7 @@ class BanquetCog(commands.Cog, name="연회장"):
     @app_commands.command(
         name=i18n.command_name("affinity", "호감도"),
         description=i18n.description(
-            "Show affinity of your characters.", "캐릭터별 호감도와 보유 요리를 봅니다."
+            "Show your affinity and dishes.", "내 호감도와 보유 요리를 봅니다."
         ),
     )
     @app_commands.checks.cooldown(2, 5.0, key=lambda i: (i.guild_id, i.user.id))
@@ -121,7 +121,7 @@ class BanquetCog(commands.Cog, name="연회장"):
             inline=True,
         )
         embed.add_field(
-            name="캐릭터",
+            name="사도",
             value=f"{profile['character']['name']} · {ui.star_text(profile['character']['star'])}",
             inline=True,
         )

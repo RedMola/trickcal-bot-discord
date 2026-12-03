@@ -120,7 +120,7 @@ class AdminCog(commands.Cog, name="운영"):
     ) -> None:
         if not confirm:
             await interaction.response.send_message(
-                "시즌을 마감하면 **모든 캐릭터의 레벨이 1로 초기화**됩니다. "
+                "시즌을 마감하면 **모든 사도의 레벨이 1로 초기화**됩니다. "
                 "진행하려면 `confirm: True`로 다시 실행해 주세요.",
                 ephemeral=True,
             )
@@ -138,7 +138,7 @@ class AdminCog(commands.Cog, name="운영"):
             colour=0x9B5DE5,
         )
         embed.add_field(name="다음 시즌", value=f"시즌 {result['new_number']}", inline=True)
-        embed.add_field(name="초기화", value="캐릭터 레벨 1 · 경험치 0", inline=True)
+        embed.add_field(name="초기화", value="사도 레벨 1 · 경험치 0", inline=True)
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(
@@ -149,6 +149,7 @@ class AdminCog(commands.Cog, name="운영"):
         announce_channel="레벨업 알림 채널 (비우면 현재 채널)",
         xp_cooldown="경험치 쿨다운(초, 10~3600)",
         levelup_announce="레벨업 알림 켜기/끄기",
+        onboarding="가입 시 역할군·성격 선택 안내 보내기",
     )
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
@@ -158,6 +159,7 @@ class AdminCog(commands.Cog, name="운영"):
         announce_channel: discord.TextChannel | None = None,
         xp_cooldown: app_commands.Range[int, 10, 3600] | None = None,
         levelup_announce: bool | None = None,
+        onboarding: bool | None = None,
     ) -> None:
         updates: dict[str, object] = {}
         if announce_channel is not None:
@@ -166,6 +168,8 @@ class AdminCog(commands.Cog, name="운영"):
             updates["xp_cooldown"] = int(xp_cooldown)
         if levelup_announce is not None:
             updates["levelup_announce"] = 1 if levelup_announce else 0
+        if onboarding is not None:
+            updates["onboarding_enabled"] = 1 if onboarding else 0
 
         if updates:
             current = await self.bot.db.update_guild_settings(interaction.guild_id, **updates)
@@ -193,13 +197,18 @@ class AdminCog(commands.Cog, name="운영"):
             value=("켜짐" if announce is None and settings.levelup_announce else "꺼짐" if announce is None else "켜짐" if announce else "꺼짐"),
             inline=True,
         )
+        embed.add_field(
+            name="가입 사도 설정",
+            value="켜짐" if current.get("onboarding_enabled", 1) else "꺼짐",
+            inline=True,
+        )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name=i18n.command_name("role-sync", "역할동기화"),
         description=i18n.description(
             "[Admin] Give star roles to existing members.",
-            "[관리자] 활성 캐릭터 성급에 맞춰 멤버들의 역할을 맞춥니다.",
+            "[관리자] 내 사도 성급에 맞춰 멤버들의 역할을 맞춥니다.",
         ),
     )
     @app_commands.default_permissions(administrator=True)

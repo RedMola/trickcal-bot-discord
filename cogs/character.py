@@ -1,4 +1,8 @@
-"""캐릭터 목록·선택·생성 명령."""
+"""사도 설정·스킬 명령.
+
+유저 한 명이 곧 사도 한 명이므로 별도의 캐릭터 생성/선택 명령은 두지 않는다.
+가입 시 온보딩 또는 `/사도설정`으로 역할군·성격만 바꾼다.
+"""
 
 from __future__ import annotations
 
@@ -13,84 +17,31 @@ import economy
 import i18n
 import roles
 import ui
-from db import (
-    InsufficientFunds,
-    MaxSkillLevelReached,
-    UnknownItem,
-)
+from db import InsufficientFunds, MaxSkillLevelReached
 
 if TYPE_CHECKING:
     from main import TrickcalBot
 
 
-class CharacterCog(commands.Cog, name="캐릭터"):
+def _display_name(interaction: discord.Interaction) -> str:
+    name = (interaction.user.display_name or "").strip()
+    return name[:20] or "사도"
+
+
+class CharacterCog(commands.Cog, name="사도"):
     def __init__(self, bot: "TrickcalBot") -> None:
         self.bot = bot
 
     @app_commands.command(
-        name=i18n.command_name("characters", "캐릭터"),
-        description=i18n.description("List your characters.", "보유한 캐릭터 목록을 봅니다."),
-    )
-    async def characters(self, interaction: discord.Interaction) -> None:
-        profile = await self.bot.db.get_profile(interaction.user.id)
-        active_id = profile["character"]["id"]
-        embed = discord.Embed(
-            title="내 캐릭터",
-            colour=0xF7A8B8,
-            description=f"최대 {economy.MAX_CHARACTERS}개까지 보유할 수 있어요.",
-        )
-        for character in profile["characters"]:
-            marker = "✅ " if character["id"] == active_id else ""
-            embed.add_field(
-                name=f"{marker}{character['name']}",
-                value=(
-                    f"`#{character['id']}` · Lv.{character['level']} · "
-                    f"{ui.star_text(character['star'])} · {ui.aside_text(character)}\n"
-                    f"{ui.traits_text(character)}\n"
-                    f"{ui.skill_text(character)}"
-                ),
-                inline=True,
-            )
-        embed.set_footer(text="`/캐릭터선택`으로 활성 캐릭터를 바꿔요")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @app_commands.command(
-        name=i18n.command_name("character-select", "캐릭터선택"),
-        description=i18n.description("Switch your active character.", "활성 캐릭터를 바꿉니다."),
-    )
-    @app_commands.describe(character="캐릭터 번호 (`/캐릭터` 에서 확인)")
-    async def character_select(
-        self, interaction: discord.Interaction, character: int
-    ) -> None:
-        try:
-            selected = await self.bot.db.set_active_character(interaction.user.id, character)
-        except UnknownItem:
-            await interaction.response.send_message(
-                "내 캐릭터가 아니에요. `/캐릭터`에서 번호를 확인해 주세요.", ephemeral=True
-            )
-            return
-        embed = discord.Embed(
-            title=f"활성 캐릭터 · {selected['name']}",
-            description=(
-                f"Lv.{selected['level']} · {ui.star_text(selected['star'])} · "
-                f"{ui.aside_text(selected)}\n{ui.traits_text(selected)}"
-            ),
-            colour=0x8AC6D1,
-        )
-        notes = await roles.sync_character_roles(interaction.user, selected, db=self.bot.db)
-        if notes:
-            embed.add_field(name="역할 안내", value="\n".join(notes), inline=False)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @app_commands.command(
-        name=i18n.command_name("character-create", "캐릭터생성"),
-        description=i18n.description("Create a new character.", "새 캐릭터를 만듭니다."),
+        name=i18n.command_name("apostle-setup", "사도설정"),
+        description=i18n.description(
+            "Set your apostle role class and personality.",
+            "내 사도의 역할군과 성격을 설정합니다.",
+        ),
     )
     @app_commands.describe(
-        name="새 캐릭터 이름 (1~20자)",
-        role_class="역할군 — 고른 역할군으로 디스코드 역할이 지급돼요",
-        aside_name="어사이드 이름 (최대 20자, 5성에서 해금)",
-        personality="캐릭터 성격",
+        role_class="역할군 (비우면 현재 설정 유지)",
+        personality="성격 (비우면 현재 설정 유지)",
     )
     @app_commands.choices(
         role_class=[
@@ -102,41 +53,50 @@ class CharacterCog(commands.Cog, name="캐릭터"):
             for key, desc in economy.CHARACTER_PERSONALITIES.items()
         ],
     )
-    @app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     @app_commands.guild_only()
-    async def character_create(
+    async def apostle_setup(
         self,
         interaction: discord.Interaction,
-        name: str,
-        role_class: str = economy.DEFAULT_CLASS,
-        aside_name: str = "",
-        personality: str = economy.DEFAULT_PERSONALITY,
+        role_class: str | None = None,
+        personality: str | None = None,
     ) -> None:
+        if role_class is None and personality is None:
+            profile = await self.bot.db.get_profile(interaction.user.id)
+            character = profile["character"]
+            embed = discord.Embed(
+                title="사도 설정",
+                description=(
+                    f"{ui.traits_text(character)}\n\n"
+                    "`/사도설정 역할군:탱커 성격:활발`처럼 바꿀 수 있어요."
+                ),
+                colour=0xF7A8B8,
+            )
+            embed.set_footer(text="유저 한 명이 곧 사도 한 명이에요")
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
         try:
-            character, user = await self.bot.db.create_character(
+            character, _user = await self.bot.db.update_apostle(
                 interaction.user.id,
-                name,
+                name=_display_name(interaction),
                 role_class=role_class,
-                aside_name=aside_name,
                 personality=personality,
             )
         except ValueError as error:
             await interaction.response.send_message(str(error), ephemeral=True)
             return
 
-        unlimited = access.has_unlimited_currency(interaction.user)
+        notes = await roles.sync_character_roles(
+            interaction.user, character, db=self.bot.db
+        )
         embed = discord.Embed(
-            title=f"캐릭터 설정 · {character['name']}",
-            description=f"{ui.traits_text(character)}\n{ui.aside_text(character)}",
+            title=f"사도 설정 · {character['name']}",
+            description=ui.traits_text(character),
             colour=0xF7A8B8,
         )
-        notes = await roles.sync_character_roles(interaction.user, character, db=self.bot.db)
         if notes:
             embed.add_field(name="역할 안내", value="\n".join(notes), inline=False)
-        await interaction.response.send_message(
-            embeds=[embed, ui.wallet_embed(user, character, title="현재 상태", unlimited=unlimited)]
-        )
-
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name=i18n.command_name("skill", "스킬"),

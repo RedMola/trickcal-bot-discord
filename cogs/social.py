@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+import access
 import i18n
 import ui
 
@@ -21,7 +22,7 @@ class SocialCog(commands.Cog, name="소셜"):
 
     @app_commands.command(
         name=i18n.command_name("ranking", "랭킹"),
-        description=i18n.description("Show the character leaderboard.", "캐릭터 랭킹을 봅니다."),
+        description=i18n.description("Show the apostle leaderboard.", "사도 랭킹을 봅니다."),
     )
     @app_commands.describe(limit="표시할 인원 (1~25)")
     async def ranking(
@@ -73,7 +74,10 @@ class SocialCog(commands.Cog, name="소셜"):
         )
         embed.add_field(
             name="1. 첫 설정",
-            value="`/캐릭터생성`으로 사도를 만들고 `/지갑`으로 상태를 확인해요.",
+            value=(
+                "서버에 가입하면 역할군·성격을 고르는 안내가 와요. "
+                "`/사도설정`으로 언제든 바꿀 수 있어요."
+            ),
             inline=False,
         )
         embed.add_field(
@@ -93,7 +97,7 @@ class SocialCog(commands.Cog, name="소셜"):
         )
         embed.add_field(
             name="5. 소셜",
-            value="`/프로필` · `/랭킹` · `/시즌`",
+            value="`/프로필` · `/랭킹` · `/시즌` · `/장비` · `/템검색`",
             inline=False,
         )
         embed.add_field(

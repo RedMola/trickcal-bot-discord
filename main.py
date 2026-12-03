@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import i18n
+import onboarding
 import roles
 from config import settings
 from db import Database
@@ -27,6 +28,7 @@ EXTENSIONS = (
     "cogs.garden",
     "cogs.banquet",
     "cogs.board",
+    "cogs.codex",
 )
 
 
@@ -108,7 +110,7 @@ class TrickcalBot(commands.Bot):
             try:
                 await channel.send(
                     "트릭컬 봇이 서버에 찾아왔어요! `/서버설정`으로 역할과 기본 설정을 준비해 주세요.\n"
-                    "캐릭터는 `/캐릭터생성`으로 만들 수 있어요."
+                    "`/사도설정`으로 역할군과 성격을 고를 수 있어요."
                 )
             except discord.HTTPException:
                 pass
@@ -154,6 +156,12 @@ class TrickcalBot(commands.Bot):
             await channel.send(text)
         except discord.HTTPException:
             log.exception("환영 인사 전송 실패: %s", member.guild.id)
+
+        if settings.get("onboarding_enabled", 1):
+            try:
+                await onboarding.send_onboarding(self, member, channel)
+            except Exception:
+                log.exception("사도 설정 안내 전송 실패: %s", member.guild.id)
 
     async def on_member_remove(self, member: discord.Member) -> None:
         if member.bot:

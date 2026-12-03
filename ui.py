@@ -22,7 +22,7 @@ KIND_LABELS = {
     "item_use": "아이템 사용",
     "admin_item": "운영 지급",
     "season": "시즌 보상",
-    "character_create": "캐릭터 생성",
+    "character_create": "사도 설정",
     "garden_plant": "정원 심기",
     "garden_harvest": "정원 수확",
     "cook": "요리",
@@ -106,7 +106,7 @@ def wallet_embed(
     )
     embed.add_field(name="성장", value=level_text(character), inline=True)
     embed.add_field(
-        name=f"캐릭터 · {character['name']}",
+        name=f"사도 · {character['name']}",
         value=(
             f"{star_text(character['star'])}\n{aside_text(character)}\n"
             f"{traits_text(character)}\n{skill_text(character)}"
@@ -139,16 +139,6 @@ def profile_embed(
         ),
         inline=False,
     )
-    others = [c for c in profile["characters"] if c["id"] != character["id"]]
-    if others:
-        embed.add_field(
-            name="보유 캐릭터",
-            value="\n".join(
-                f"`{c['id']}` {c['name']} · Lv.{c['level']} · {star_text(c['star'])}"
-                for c in others[:5]
-            ),
-            inline=False,
-        )
     return embed
 
 
@@ -415,7 +405,7 @@ def recipes_embed(stock: dict[str, int]) -> discord.Embed:
     embed = discord.Embed(
         title="연회장 주방",
         description=(
-            "재료를 내고 요리를 만든 뒤, `/연회`로 캐릭터에게 대접하면 호감도가 올라요."
+            "재료를 내고 요리를 만든 뒤, `/연회`로 사도에게 대접하면 호감도가 올라요."
         ),
         colour=0xE8B4B8,
     )

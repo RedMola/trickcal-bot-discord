@@ -165,9 +165,9 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AttendanceAlreadyClaimed):
             await self.db.claim_attendance(1)
 
-    async def test_character_setup_class_aside_and_personality(self) -> None:
-        character, user = await self.db.create_character(
-            1, "루미", role_class="서포터", aside_name="새벽별", personality="순수"
+    async def test_apostle_setup_class_aside_and_personality(self) -> None:
+        character, user = await self.db.update_apostle(
+            1, name="루미", role_class="서포터", aside_name="새벽별", personality="순수"
         )
         self.assertEqual(character["name"], "루미")
         self.assertEqual(character["role_class"], "서포터")
@@ -175,20 +175,26 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(character["personality"], "순수")
         self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"])
 
-        again, _ = await self.db.create_character(
-            1, "루미2", role_class="탱커", personality="냉정"
+        again, _ = await self.db.update_apostle(
+            1, name="루미2", role_class="탱커", personality="냉정"
         )
         self.assertEqual(again["id"], character["id"])
         self.assertEqual(again["name"], "루미2")
         self.assertEqual(again["role_class"], "탱커")
         self.assertEqual(len((await self.db.get_profile(1))["characters"]), 1)
 
+        # 넘기지 않은 값은 유지된다.
+        kept, _ = await self.db.update_apostle(1, personality="활발")
+        self.assertEqual(kept["name"], "루미2")
+        self.assertEqual(kept["role_class"], "탱커")
+        self.assertEqual(kept["personality"], "활발")
+
         with self.assertRaises(ValueError):
-            await self.db.create_character(1, "")
+            await self.db.update_apostle(1, name="")
         with self.assertRaises(ValueError):
-            await self.db.create_character(1, "이름", role_class="힐러")
+            await self.db.update_apostle(1, role_class="힐러")
         with self.assertRaises(ValueError):
-            await self.db.create_character(1, "이름", personality="무뚝뚝")
+            await self.db.update_apostle(1, personality="무뚝뚝")
 
     async def test_active_character_switch(self) -> None:
         await self.db.get_profile(1)
