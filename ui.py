@@ -33,6 +33,8 @@ KIND_LABELS = {
     "board_gate": "관문 개방",
     "gear_enhance": "장비 강화",
     "gear_rank_up": "장비 랭크업",
+    "plaza": "모여라 사도",
+    "plaza_shine": "빛나라 사도",
 }
 
 
@@ -198,10 +200,39 @@ def profile_embed(
             f"보드 {format_number(board_power)}"
             f" · 레벨 {format_number(profile.get('level_power', 0))}"
             f" · 스킬 {format_number(profile.get('skill_power', 0))}"
-            f" · 장비 {format_number(profile.get('gear_power', 0))}\n"
+            f" · 장비 {format_number(profile.get('gear_power', 0))}"
+            f" · 광장 {format_number(profile.get('plaza_power', 0))}\n"
             f"던전·정원 보상 +{economy.board_bonus_pct(board_power)}%"
         ),
         inline=False,
+    )
+    return embed
+
+
+def plaza_embed(state: dict[str, Any]) -> discord.Embed:
+    """모여라 사도 — 빛으로 올리는 광장 스탯."""
+    embed = discord.Embed(
+        title="모여라 사도",
+        description=(
+            f"광장 전투력 **{format_number(state['power'])}** · "
+            f"최대 Lv.{state['max_level']}\n"
+            "빛으로 스탯 보너스를 올리고, 호루라기로 빛나라 사도를 정해요."
+        ),
+        colour=0xF6D365,
+    )
+    for track in state["tracks"]:
+        lines = [
+            f"Lv.**{track['level']}** / {track['max_level']}"
+            f" · 보너스 **{format_number(track['bonus'])}**"
+        ]
+        if track["next_cost"]:
+            lines.append(f"다음 레벨: {cost_text(track['next_cost'])}")
+        else:
+            lines.append("최대 레벨")
+        name = f"{track['name']} ✨" if track["shining"] else track["name"]
+        embed.add_field(name=name, value="\n".join(lines), inline=True)
+    embed.set_footer(
+        text=f"빛나라 사도 지정: {cost_text(state['shine_cost'])} · 보너스 2배"
     )
     return embed
 

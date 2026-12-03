@@ -28,6 +28,7 @@ EXTENSIONS = (
     "cogs.garden",
     "cogs.banquet",
     "cogs.board",
+    "cogs.plaza",
     "cogs.codex",
 )
 

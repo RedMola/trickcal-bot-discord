@@ -18,7 +18,7 @@ from typing import Any, Callable, NamedTuple
 import economy
 import gear
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -78,6 +78,19 @@ CREATE TABLE IF NOT EXISTS board_gates (
 );
 """
 
+PLAZA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS plaza_stats (
+    user_id  INTEGER NOT NULL,
+    stat_key TEXT NOT NULL,
+    level    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, stat_key)
+);
+
+CREATE TABLE IF NOT EXISTS plaza_shining (
+    user_id  INTEGER PRIMARY KEY,
+    stat_key TEXT NOT NULL
+);
+"""
 
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -96,6 +109,8 @@ CREATE TABLE IF NOT EXISTS users (
     marshmallow         INTEGER NOT NULL DEFAULT 0,
     marshmallow_mid     INTEGER NOT NULL DEFAULT 0,
     marshmallow_high    INTEGER NOT NULL DEFAULT 0,
+    whistle             INTEGER NOT NULL DEFAULT 0,
+    light               INTEGER NOT NULL DEFAULT 0,
     affinity            INTEGER NOT NULL DEFAULT 0,
     active_character_id INTEGER,
     created_at          INTEGER NOT NULL DEFAULT (unixepoch())
@@ -243,6 +258,7 @@ SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int 
     ("1성 공동 교단 증명서", "사용하면 1성 공동 교단 증명서 1개", "gold", 1500, "currency", "common_cert", 1, None, None, None),
     ("중급 마시멜로 꾸러미", "사용하면 중급 마시멜로 10개", "gold", 2500, "currency", "marshmallow_mid", 10, None, None, None),
     ("상급 마시멜로 꾸러미", "사용하면 상급 마시멜로 5개", "gold", 6000, "currency", "marshmallow_high", 5, None, None, None),
+    ("호루라기 꾸러미", "사용하면 호루라기 5개", "gold", 6000, "currency", "whistle", 5, None, None, None),
     ("경험치 물약", "사용하면 경험치 300", "gold", 300, "xp", None, 300, None, None, None),
     ("엘리프 교환권", "사용하면 엘리프 1개", "macaron", 150, "currency", "eleif", 1, None, None, None),
     ("모카롱 특별 세트", "사용하면 모카롱 300개", "eleif", 2, "currency", "macaron", 300, None, None, None),
@@ -258,6 +274,8 @@ POLLEN_SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | Non
     ("마시멜로 솜꽃", "사용하면 마시멜로 20개", "pollen", 500, "currency", "marshmallow", 20, None, None, None),
     ("중급 마시멜로 솜꽃", "사용하면 중급 마시멜로 10개", "pollen", 900, "currency", "marshmallow_mid", 10, None, None, None),
     ("상급 마시멜로 솜꽃", "사용하면 상급 마시멜로 5개", "pollen", 1800, "currency", "marshmallow_high", 5, None, None, None),
+    ("빛 꽃가루", "사용하면 빛 10개", "pollen", 700, "currency", "light", 10, None, None, None),
+    ("호루라기 꽃다발", "사용하면 호루라기 5개", "pollen", 1500, "currency", "whistle", 5, None, None, None),
     ("슈카롱 꽃열매", "사용하면 슈카롱 15개", "pollen", 600, "currency", "shukaron", 15, None, None, None),
     ("하급 제련석 꽃가루", "사용하면 하급 제련석 5개", "pollen", 800, "currency", "refine_stone", 5, None, None, None),
     ("중급 제련석 꽃가루", "사용하면 중급 제련석 5개", "pollen", 4_000, "currency", "refine_stone_mid", 5, None, None, None),
@@ -398,6 +416,14 @@ def _shared_paints(paints: dict[int, set[str]], character_id: int) -> set[str]:
     return shared
 
 
+class PlazaMaxLevelReached(Exception):
+    """광장 스탯이 이미 최대 레벨이다."""
+
+
+class PlazaAlreadyShining(Exception):
+    """이미 빛나라 사도로 지정된 스탯이다."""
+
+
 class _Rankings(NamedTuple):
     """한 번 계산한 전투력·보드 순위와 유저별 순위 색인."""
 
@@ -475,6 +501,7 @@ class Database:
         self.conn.executescript(BANQUET_SCHEMA)
         self.conn.executescript(GEAR_SCHEMA)
         self.conn.executescript(BOARD_SCHEMA)
+        self.conn.executescript(PLAZA_SCHEMA)
         self.conn.execute("DROP TABLE IF EXISTS boards")
 
         user_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(users)")}
@@ -494,6 +521,8 @@ class Database:
             "refine_stone",
             "refine_stone_mid",
             "refine_stone_high",
+            "whistle",
+            "light",
         ):
             if column not in user_columns:
                 self.conn.execute(
@@ -839,15 +868,21 @@ class Database:
         board_power = self._board_state_sync(user_id)["power"]
         character = self._attach_gear(character)
         gear_power = character["gear_power"]
+        plaza_power = self._plaza_power_sync(user_id)
         return {
             "user": user,
             "character": character,
             "characters": characters,
             "power": economy.combat_power(
-                character["level"], character["skill_level"], board_power, gear_power
+                character["level"],
+                character["skill_level"],
+                board_power,
+                gear_power,
+                plaza_power,
             ),
             "board_power": board_power,
             "gear_power": gear_power,
+            "plaza_power": plaza_power,
             "level_power": economy.level_power(character["level"]),
             "skill_power": economy.skill_power(character["skill_level"]),
             "bonus_pct": economy.board_bonus_pct(board_power),
@@ -2104,6 +2139,13 @@ class Database:
             "SELECT character_id, slot, enhance FROM character_gear"
         ):
             gear_map.setdefault(row["character_id"], {})[row["slot"]] = row["enhance"]
+        plaza_levels: dict[int, dict[str, int]] = {}
+        for row in self.conn.execute("SELECT user_id, stat_key, level FROM plaza_stats"):
+            plaza_levels.setdefault(row["user_id"], {})[row["stat_key"]] = row["level"]
+        shining = {
+            row["user_id"]: row["stat_key"]
+            for row in self.conn.execute("SELECT user_id, stat_key FROM plaza_shining")
+        }
 
         combat: list[dict[str, Any]] = []
         board: list[dict[str, Any]] = []
@@ -2117,6 +2159,9 @@ class Database:
             gear_power = gear.gear_power(
                 user["gear_rank"], gear_map.get(user["character_id"], {})
             )
+            plaza_power = economy.plaza_total(
+                plaza_levels.get(user["user_id"], {}), shining.get(user["user_id"])
+            )
             combat.append(
                 {
                     "user_id": user["user_id"],
@@ -2127,8 +2172,13 @@ class Database:
                     "gear_rank": user["gear_rank"],
                     "board_power": board_power,
                     "gear_power": gear_power,
+                    "plaza_power": plaza_power,
                     "power": economy.combat_power(
-                        user["level"], user["skill_level"], board_power, gear_power
+                        user["level"],
+                        user["skill_level"],
+                        board_power,
+                        gear_power,
+                        plaza_power,
                     ),
                 }
             )
@@ -2221,6 +2271,131 @@ class Database:
             self._rollback()
             raise
         return self._board_state_sync(user_id), gate + 1, cost
+
+    # ------------------------------------------------------------------ 모여라 사도
+
+    async def plaza_state(self, user_id: int) -> dict[str, Any]:
+        return await self._run(self._plaza_state_sync, user_id)
+
+    def _plaza_levels_sync(self, user_id: int) -> dict[str, int]:
+        """스탯별 광장 레벨. 저장 행이 없는 스탯은 0으로 본다."""
+        levels = {stat.key: 0 for stat in economy.PLAZA_STATS}
+        for row in self.conn.execute(
+            "SELECT stat_key, level FROM plaza_stats WHERE user_id = ?", (user_id,)
+        ):
+            if row["stat_key"] in levels:
+                levels[row["stat_key"]] = row["level"]
+        return levels
+
+    def _plaza_shining_sync(self, user_id: int) -> str | None:
+        row = self.conn.execute(
+            "SELECT stat_key FROM plaza_shining WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return row["stat_key"] if row is not None else None
+
+    def _plaza_power_sync(self, user_id: int) -> int:
+        return economy.plaza_total(
+            self._plaza_levels_sync(user_id), self._plaza_shining_sync(user_id)
+        )
+
+    def _plaza_state_sync(self, user_id: int) -> dict[str, Any]:
+        self._ensure_user(user_id)
+        levels = self._plaza_levels_sync(user_id)
+        shining = self._plaza_shining_sync(user_id)
+        tracks: list[dict[str, Any]] = []
+        for stat in economy.PLAZA_STATS:
+            level = levels.get(stat.key, 0)
+            tracks.append(
+                {
+                    "key": stat.key,
+                    "name": stat.name,
+                    "level": level,
+                    "max_level": economy.PLAZA_MAX_LEVEL,
+                    "bonus": economy.plaza_bonus(
+                        stat.key, level, shining == stat.key
+                    ),
+                    "shining": shining == stat.key,
+                    "next_cost": (
+                        {economy.PLAZA_CURRENCY: economy.plaza_level_cost(level)}
+                        if level < economy.PLAZA_MAX_LEVEL
+                        else None
+                    ),
+                }
+            )
+        return {
+            "tracks": tracks,
+            "shining": shining,
+            "shine_cost": {economy.PLAZA_WHISTLE: economy.PLAZA_SHINE_WHISTLE_COST},
+            "power": economy.plaza_total(levels, shining),
+            "max_level": economy.PLAZA_MAX_LEVEL,
+        }
+
+    async def plaza_level_up(
+        self, user_id: int, stat_key: str, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, int]]:
+        return await self._run(
+            self._plaza_level_up_sync, user_id, stat_key, unlimited
+        )
+
+    def _plaza_level_up_sync(
+        self, user_id: int, stat_key: str, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, int]]:
+        """빛을 써서 광장 스탯 레벨을 1 올린다."""
+        if stat_key not in economy.PLAZA_BY_KEY:
+            raise ValueError(f"unknown plaza stat: {stat_key}")
+        self._ensure_user(user_id)
+        level = self._plaza_levels_sync(user_id).get(stat_key, 0)
+        if level >= economy.PLAZA_MAX_LEVEL:
+            raise PlazaMaxLevelReached
+        cost = {economy.PLAZA_CURRENCY: economy.plaza_level_cost(level)}
+        self._tx_begin()
+        try:
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(
+                    user, cost, "plaza", f"{stat_key} Lv.{level}->{level + 1}"
+                )
+            self.conn.execute(
+                "INSERT INTO plaza_stats (user_id, stat_key, level) VALUES (?, ?, 1) "
+                "ON CONFLICT(user_id, stat_key) DO UPDATE SET level = level + 1",
+                (user_id, stat_key),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._plaza_state_sync(user_id), cost
+
+    async def plaza_shine(
+        self, user_id: int, stat_key: str, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, int]]:
+        return await self._run(self._plaza_shine_sync, user_id, stat_key, unlimited)
+
+    def _plaza_shine_sync(
+        self, user_id: int, stat_key: str, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, int]]:
+        """호루라기로 빛나라 사도(스탯 보너스 2배)를 지정한다."""
+        if stat_key not in economy.PLAZA_BY_KEY:
+            raise ValueError(f"unknown plaza stat: {stat_key}")
+        self._ensure_user(user_id)
+        if self._plaza_shining_sync(user_id) == stat_key:
+            raise PlazaAlreadyShining
+        cost = {economy.PLAZA_WHISTLE: economy.PLAZA_SHINE_WHISTLE_COST}
+        self._tx_begin()
+        try:
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(user, cost, "plaza_shine", stat_key)
+            self.conn.execute(
+                "INSERT INTO plaza_shining (user_id, stat_key) VALUES (?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET stat_key = excluded.stat_key",
+                (user_id, stat_key),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._plaza_state_sync(user_id), cost
 
     async def backup(self, directory: str, keep: int) -> str:
         return await self._run(self._backup_sync, directory, keep)

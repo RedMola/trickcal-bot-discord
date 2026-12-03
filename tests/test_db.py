@@ -16,6 +16,8 @@ from db import (
     MaxGearEnhanceReached,
     MaxGearRankReached,
     MaxSkillLevelReached,
+    PlazaAlreadyShining,
+    PlazaMaxLevelReached,
     SkillLevelCapped,
     InvalidTransfer,
     QuestAlreadyClaimed,
@@ -178,6 +180,38 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         await self.db.add_xp(1, 10, quest_key="chat")
         quests = {quest["key"]: quest for quest in await self.db.quests(1)}
         self.assertEqual(quests["chat"]["progress"], 1)
+
+    async def test_plaza_level_up_and_shine(self) -> None:
+        state = await self.db.plaza_state(1)
+        self.assertEqual(state["power"], 0)
+        self.assertEqual(state["shining"], None)
+        await self.db.add_currency(1, "light", 100)
+        state, cost = await self.db.plaza_level_up(1, "attack")
+        self.assertEqual(cost, {"light": 10})
+        self.assertEqual(state["power"], 2)
+        self.assertEqual((await self.db.get_profile(1))["plaza_power"], 2)
+
+        await self.db.add_currency(1, "whistle", 65)
+        state, cost = await self.db.plaza_shine(1, "attack")
+        self.assertEqual(cost, {"whistle": economy.PLAZA_SHINE_WHISTLE_COST})
+        self.assertEqual(state["power"], 4)
+        self.assertTrue(state["tracks"][0]["shining"])
+        with self.assertRaises(PlazaAlreadyShining):
+            await self.db.plaza_shine(1, "attack")
+        state, _cost = await self.db.plaza_shine(1, "hp")
+        self.assertEqual(state["shining"], "hp")
+        self.assertEqual(state["power"], 2)
+
+    async def test_plaza_needs_light_and_respects_max_level(self) -> None:
+        with self.assertRaises(InsufficientFunds):
+            await self.db.plaza_level_up(1, "attack")
+        self.db.conn.execute(
+            "INSERT INTO plaza_stats (user_id, stat_key, level) VALUES (1, 'attack', ?)",
+            (economy.PLAZA_MAX_LEVEL,),
+        )
+        self.db.conn.commit()
+        with self.assertRaises(PlazaMaxLevelReached):
+            await self.db.plaza_level_up(1, "attack")
 
     async def test_leaderboard_channel_settings(self) -> None:
         await self.db.update_guild_settings(
@@ -728,7 +762,7 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(profile["user"]["refine_stone_high"], 0)
             self.assertEqual(
                 legacy_db.conn.execute("PRAGMA user_version").fetchone()[0],
-                18,
+                19,
             )
             self.assertTrue(await legacy_db.list_items(shop="pollen"))
             self.assertEqual(profile["character"]["level"], 12)
@@ -785,7 +819,7 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(profile["user"]["refine_stone_mid"], 0)
             self.assertEqual(profile["user"]["refine_stone_high"], 0)
             self.assertEqual(
-                upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 18
+                upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 19
             )
             names = {item["name"] for item in await upgraded.list_items()}
             self.assertIn("1성 공동 교단 증명서", names)
@@ -866,7 +900,7 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("상급 마시멜로 꾸러미", names)
             self.assertNotIn("고급 마시멜로 꾸러미", names)
             self.assertEqual(
-                upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 18
+                upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 19
             )
         finally:
             await upgraded.close()
@@ -918,7 +952,7 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row["slot"] for row in rows], [1, 2, 3, 4, 5, 6])
             self.assertEqual([row["enhance"] for row in rows], [0] * 6)
             self.assertEqual(
-                upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 18
+                upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 19
             )
         finally:
             await upgraded.close()

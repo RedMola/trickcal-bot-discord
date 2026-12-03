@@ -25,6 +25,8 @@ CURRENCIES: Final[tuple[str, ...]] = (
     "marshmallow",
     "marshmallow_mid",
     "marshmallow_high",
+    "whistle",
+    "light",
 )
 
 CURRENCY_NAMES: Final[dict[str, str]] = {
@@ -43,6 +45,8 @@ CURRENCY_NAMES: Final[dict[str, str]] = {
     "marshmallow": "마시멜로",
     "marshmallow_mid": "중급 마시멜로",
     "marshmallow_high": "상급 마시멜로",
+    "whistle": "호루라기",
+    "light": "빛",
 }
 
 STARTING_BALANCE: Final[dict[str, int]] = {
@@ -60,6 +64,8 @@ STARTING_BALANCE: Final[dict[str, int]] = {
     "marshmallow": 0,
     "marshmallow_mid": 0,
     "marshmallow_high": 0,
+    "whistle": 0,
+    "light": 0,
 }
 
 # ---------------------------------------------------------------- 권한
@@ -130,13 +136,20 @@ def skill_power(skill_level: int) -> int:
     return max(skill_level, 1) * COMBAT_POWER_PER_SKILL_LEVEL
 
 
-def combat_power(level: int, skill_level: int, board_power: int, gear_power: int) -> int:
-    """레벨·스킬·보드·장비를 합친 종합 전투력."""
+def combat_power(
+    level: int,
+    skill_level: int,
+    board_power: int,
+    gear_power: int,
+    plaza_power: int = 0,
+) -> int:
+    """레벨·스킬·보드·장비·광장을 합친 종합 전투력."""
     return (
         level_power(level)
         + skill_power(skill_level)
         + max(board_power, 0)
         + max(gear_power, 0)
+        + max(plaza_power, 0)
     )
 
 
@@ -415,6 +428,7 @@ DUNGEONS: Final[tuple[Dungeon, ...]] = (
     Dungeon("clone", "클론 팩토리", "apostle", 1),
     Dungeon("sugarfree", "슈가 프리", "marshmallow", 3),
     Dungeon("forge", "장비 제련소", "refine_stone", 3),
+    Dungeon("excavator", "세계수 굴착기지", "light", 2),
 )
 DUNGEON_BY_KEY: Final[dict[str, Dungeon]] = {dungeon.key: dungeon for dungeon in DUNGEONS}
 
@@ -719,3 +733,53 @@ def apply_board_bonus(amount: int, power: int) -> int:
     if amount <= 0:
         return 0
     return amount * (100 + board_bonus_pct(power)) // 100
+
+
+# ---------------------------------------------------------------- 모여라 사도 (빛나라 사도)
+@dataclass(frozen=True, slots=True)
+class PlazaStat:
+    """광장에 모인 사도가 올려 주는 스탯 한 종류."""
+
+    key: str
+    name: str
+    per_level: int
+
+
+# 실제 트릭컬은 HP·물공·마공·물방·마방·치명타·치명 피해·치명타 저항·치명 피해 저항
+# 9종을 따로 모으지만, 봇에서는 읽기 쉽도록 3종으로 줄였다.
+PLAZA_STATS: Final[tuple[PlazaStat, ...]] = (
+    PlazaStat("attack", "공격력", 2),
+    PlazaStat("hp", "체력", 10),
+    PlazaStat("crit", "치명타", 1),
+)
+PLAZA_BY_KEY: Final[dict[str, PlazaStat]] = {stat.key: stat for stat in PLAZA_STATS}
+# 실제 최대 레벨과 같다.
+PLAZA_MAX_LEVEL: Final[int] = 99
+PLAZA_CURRENCY: Final[str] = "light"
+PLAZA_WHISTLE: Final[str] = "whistle"
+# 빛나라 사도(보너스 2배) 지정 비용. 실제는 호루라기 300개지만 봇 수급에 맞춰 줄였다.
+PLAZA_SHINE_WHISTLE_COST: Final[int] = 30
+PLAZA_SHINE_MULTIPLIER: Final[int] = 2
+
+
+def plaza_level_cost(level: int) -> int:
+    """다음 광장 레벨에 필요한 빛. 실제 규칙(빛 레벨 × 10)을 따른다."""
+    return (max(int(level), 0) + 1) * 10
+
+
+def plaza_bonus(stat_key: str, level: int, shining: bool = False) -> int:
+    """광장 보너스 수치. 빛나라 사도는 2배로 받는다."""
+    stat = PLAZA_BY_KEY.get(stat_key)
+    if stat is None:
+        return 0
+    level = max(0, min(int(level), PLAZA_MAX_LEVEL))
+    bonus = stat.per_level * level
+    return bonus * (PLAZA_SHINE_MULTIPLIER if shining else 1)
+
+
+def plaza_total(levels: dict[str, int], shining: str | None = None) -> int:
+    """광장 전체 보너스 합계(전투력)."""
+    return sum(
+        plaza_bonus(key, level, shining=key == shining)
+        for key, level in levels.items()
+    )

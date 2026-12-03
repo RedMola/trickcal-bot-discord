@@ -184,5 +184,37 @@ class SkillRulesTest(unittest.TestCase):
         )
 
 
+class PlazaRulesTest(unittest.TestCase):
+    """모여라 사도(빛나라 사도) 규칙."""
+
+    def test_plaza_currencies(self) -> None:
+        self.assertIn("whistle", economy.CURRENCIES)
+        self.assertIn("light", economy.CURRENCIES)
+        self.assertEqual(economy.CURRENCY_NAMES["whistle"], "호루라기")
+        self.assertEqual(economy.CURRENCY_NAMES["light"], "빛")
+        self.assertEqual(economy.PLAZA_MAX_LEVEL, 99)
+
+    def test_plaza_level_cost(self) -> None:
+        self.assertEqual(economy.plaza_level_cost(0), 10)
+        self.assertEqual(economy.plaza_level_cost(12), 130)
+        self.assertEqual(
+            sum(economy.plaza_level_cost(level) for level in range(3)), 60
+        )
+
+    def test_plaza_bonus_and_shining(self) -> None:
+        self.assertEqual(economy.plaza_bonus("attack", 3), 6)
+        self.assertEqual(economy.plaza_bonus("attack", 3, shining=True), 12)
+        self.assertEqual(economy.plaza_bonus("hp", economy.PLAZA_MAX_LEVEL), 990)
+        self.assertEqual(economy.plaza_bonus("unknown", 5), 0)
+        self.assertEqual(
+            economy.plaza_total({"attack": 2, "hp": 1, "crit": 0}, "hp"), 24
+        )
+
+    def test_combat_power_includes_plaza(self) -> None:
+        base = economy.combat_power(10, 5, 100, 200)
+        self.assertEqual(base, 1000 + 1250 + 100 + 200)
+        self.assertEqual(economy.combat_power(10, 5, 100, 200, 30), base + 30)
+
+
 if __name__ == "__main__":
     unittest.main()
