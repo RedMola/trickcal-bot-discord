@@ -26,6 +26,7 @@ KIND_LABELS = {
     "character_create": "사도 설정",
     "garden_plant": "정원 심기",
     "garden_harvest": "정원 수확",
+    "level_up": "레벨업 보상",
     "cook": "요리",
     "affinity": "호감도 상승",
     "board_paint": "보드 칠하기",
@@ -194,10 +195,13 @@ def item_condition_text(item: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
-def shop_embed(items: list[dict[str, Any]]) -> discord.Embed:
-    embed = discord.Embed(
-        title="상점", colour=0x8AC6D1, description="`/구매`로 사고 `/사용`으로 써요."
-    )
+def shop_embed(
+    items: list[dict[str, Any]],
+    title: str = "상점",
+    description: str = "`/구매`로 사고 `/사용`으로 써요.",
+    empty_text: str = "지금은 판매 중인 아이템이 없어요.",
+) -> discord.Embed:
+    embed = discord.Embed(title=title, colour=0x8AC6D1, description=description)
     now = int(time.time())
     for item in items:
         if item["available_until"] and item["available_until"] < now:
@@ -214,7 +218,7 @@ def shop_embed(items: list[dict[str, Any]]) -> discord.Embed:
             value += "\n-# 품절"
         embed.add_field(name=f"#{item['id']} {item['name']}", value=value, inline=False)
     if not embed.fields:
-        embed.description = "지금은 판매 중인 아이템이 없어요."
+        embed.description = empty_text
     return embed
 
 

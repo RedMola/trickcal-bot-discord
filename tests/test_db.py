@@ -115,9 +115,12 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             await self.db.revoke_currency(1, "gold", 10**9, 99, "test")
 
     async def test_xp_and_level_cap(self) -> None:
-        character, gained = await self.db.add_xp(1, 10**6)
+        character, gained, rewards = await self.db.add_xp(1, 10**6)
         self.assertEqual(character["level"], economy.max_level_for_star(1))
         self.assertGreater(gained, 0)
+        expected = economy.level_up_rewards_between(1, character["level"])
+        self.assertEqual(rewards, expected)
+        self.assertGreater((await self.db.get_user(1))["gold"], economy.STARTING_BALANCE["gold"])
 
     async def test_breakthrough_then_more_levels(self) -> None:
         await self.db.add_currency(1, "gold", 10**6)
@@ -125,8 +128,15 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         await self.db.add_xp(1, 10**6)
         first, user = await self.db.breakthrough(1)
         self.assertEqual(first["star"], 2)
-        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"] + 10**6 - economy.breakthrough_cost(1)["gold"])
-        second, _ = await self.db.add_xp(1, 5000)
+        level_gold = economy.level_up_rewards_between(1, first["level"])["gold"]
+        self.assertEqual(
+            user["gold"],
+            economy.STARTING_BALANCE["gold"]
+            + 10**6
+            + level_gold
+            - economy.breakthrough_cost(1)["gold"],
+        )
+        second, _, _ = await self.db.add_xp(1, 5000)
         self.assertGreater(second["level"], 1, "돌파 후에는 레벨이 더 오를 수 있어야 한다")
 
     async def test_breakthrough_blocked_without_funds(self) -> None:
@@ -185,6 +195,34 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.db.inventory(1), [])
         with self.assertRaises(UnknownItem):
             await self.db.use_item(1, potion["id"])
+
+    async def test_level_up_reward_is_gold_not_pollen(self) -> None:
+        await self.db.get_profile(1)
+        character, levels, rewards = await self.db.add_xp(1, 100)
+        self.assertEqual(character["level"], 2)
+        self.assertEqual(levels, 1)
+        self.assertEqual(rewards, {"gold": 150})
+        user = await self.db.get_user(1)
+        self.assertEqual(user["gold"], economy.STARTING_BALANCE["gold"] + 150)
+        self.assertEqual(user["pollen"], 0)
+
+    async def test_pollen_shop_is_separate(self) -> None:
+        general = await self.db.list_items()
+        pollen_items = await self.db.list_items(shop="pollen")
+        self.assertTrue(pollen_items)
+        self.assertTrue(all(item["shop"] == "pollen" for item in pollen_items))
+        self.assertTrue(all(item["price_currency"] == "pollen" for item in pollen_items))
+        self.assertNotIn(pollen_items[0]["id"], {item["id"] for item in general})
+
+        chosen = pollen_items[0]
+        await self.db.add_currency(1, "pollen", chosen["price_amount"])
+        _item, user, owned = await self.db.purchase(
+            1, chosen["id"], shop="pollen"
+        )
+        self.assertEqual(user["pollen"], 0)
+        self.assertEqual(owned, 1)
+        with self.assertRaises(UnknownItem):
+            await self.db.purchase(1, chosen["id"], shop="general")
 
     async def test_purchase_respects_user_limit(self) -> None:
         items = await self.db.list_items()
@@ -283,8 +321,12 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(profile["character"]["level"], 1)
         self.assertEqual(profile["character"]["xp"], 0)
         top_reward = economy.SEASON_REWARDS[1].get("gold", 0)
+        level_gold = economy.level_up_rewards_between(
+            1, economy.max_level_for_star(1)
+        )["gold"]
         self.assertEqual(
-            profile["user"]["gold"], economy.STARTING_BALANCE["gold"] + top_reward
+            profile["user"]["gold"],
+            economy.STARTING_BALANCE["gold"] + level_gold + top_reward,
         )
         self.assertEqual((await self.db.current_season())["number"], 2)
         self.assertEqual(len(await self.db.leaderboard(10)), 2)
@@ -430,10 +472,10 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         )
         harvested = await self.db.harvest_garden(1, rng=lambda: 0.99)
         self.assertEqual(len(harvested), 1)
-        self.assertEqual(harvested[0]["currency"], "macaron")
+        self.assertEqual(harvested[0]["currency"], "pollen")
         self.assertEqual(harvested[0]["amount"], moka.yield_amount)
         self.assertFalse(harvested[0]["lucky"])
-        self.assertEqual((await self.db.get_user(1))["macaron"], moka.yield_amount)
+        self.assertEqual((await self.db.get_user(1))["pollen"], moka.yield_amount)
         self.assertEqual(await self.db.garden_plots(1), [])
 
     async def test_garden_lucky_harvest(self) -> None:
@@ -544,6 +586,8 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(profile["user"]["gold"], 100)
             self.assertEqual(profile["user"]["apostle"], 0)
             self.assertEqual(profile["user"]["marshmallow"], 0)
+            self.assertEqual(profile["user"]["pollen"], 0)
+            self.assertTrue(await legacy_db.list_items(shop="pollen"))
             self.assertEqual(profile["character"]["level"], 12)
             self.assertEqual(profile["character"]["xp"], 34)
             self.assertEqual(profile["character"]["star"], 3)

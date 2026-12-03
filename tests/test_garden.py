@@ -12,9 +12,9 @@ class GardenRulesTest(unittest.TestCase):
             self.assertGreater(crop.grow_seconds, 0)
             self.assertGreater(crop.yield_amount, 0)
             self.assertTrue(0 <= crop.lucky_chance < 1)
-        self.assertEqual(economy.GARDEN_BY_KEY["moka"].currency, "macaron")
-        self.assertEqual(economy.GARDEN_BY_KEY["gold"].currency, "gold")
-        self.assertEqual(economy.GARDEN_BY_KEY["marshmallow"].currency, "marshmallow")
+        self.assertEqual(economy.GARDEN_BY_KEY["moka"].currency, "pollen")
+        self.assertEqual(economy.GARDEN_BY_KEY["gold"].currency, "pollen")
+        self.assertEqual(economy.GARDEN_BY_KEY["marshmallow"].currency, "pollen")
 
     def test_growth_timing(self) -> None:
         crop = economy.GARDEN_BY_KEY["moka"]

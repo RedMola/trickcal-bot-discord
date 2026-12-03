@@ -51,6 +51,20 @@ class ShopCog(commands.Cog, name="상점"):
             if needle in item["name"].lower()
         ][:25]
 
+    async def pollen_item_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        items = await self.bot.db.list_items(shop="pollen")
+        needle = current.strip().lower()
+        return [
+            app_commands.Choice(
+                name=f"{item['name']} · {item['price_amount']:,} 꽃가루",
+                value=str(item["id"]),
+            )
+            for item in items
+            if needle in item["name"].lower()
+        ][:25]
+
     async def inventory_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
@@ -85,6 +99,27 @@ class ShopCog(commands.Cog, name="상점"):
         await interaction.response.send_message(embed=ui.shop_embed(items))
 
     @app_commands.command(
+        name=i18n.command_name("pollen-shop", "꽃가루상점"),
+        description=i18n.description(
+            "Browse the flower pollen shop.", "꽃가루 전용 상점을 봅니다."
+        ),
+    )
+    async def pollen_shop(self, interaction: discord.Interaction) -> None:
+        items = await self.bot.db.list_items(shop="pollen")
+        profile = await self.bot.db.get_profile(interaction.user.id)
+        await interaction.response.send_message(
+            embed=ui.shop_embed(
+                items,
+                title="꽃가루 상점",
+                description=(
+                    f"보유 꽃가루 **{profile['user']['pollen']:,}** · "
+                    "`/꽃가루구매`로 사고 `/사용`으로 써요."
+                ),
+                empty_text="꽃가루 상점에 판매 중인 아이템이 없어요.",
+            )
+        )
+
+    @app_commands.command(
         name=i18n.command_name("buy", "구매"),
         description=i18n.description("Buy a shop item.", "상점 아이템을 구매합니다."),
     )
@@ -102,7 +137,7 @@ class ShopCog(commands.Cog, name="상점"):
         unlimited = access.has_unlimited_currency(interaction.user)
         try:
             purchased, user, owned = await self.bot.db.purchase(
-                interaction.user.id, item_id, unlimited=unlimited
+                interaction.user.id, item_id, unlimited=unlimited, shop="general"
             )
         except UnknownItem:
             await interaction.response.send_message(
@@ -133,6 +168,73 @@ class ShopCog(commands.Cog, name="상점"):
         embed.add_field(
             name="가격",
             value=f"{economy.CURRENCY_NAMES[purchased['price_currency']]} {purchased['price_amount']:,}",
+            inline=True,
+        )
+        embed.add_field(name="보유 수량", value=f"{owned}개", inline=True)
+        profile = await self.bot.db.get_profile(interaction.user.id)
+        await interaction.response.send_message(
+            embeds=[
+                embed,
+                ui.wallet_embed(
+                    profile["user"], profile["character"], title="현재 지갑", unlimited=unlimited
+                ),
+            ]
+        )
+
+    @app_commands.command(
+        name=i18n.command_name("pollen-buy", "꽃가루구매"),
+        description=i18n.description(
+            "Buy an item with flower pollen.", "꽃가루로 꽃가루 상점 아이템을 구매합니다."
+        ),
+    )
+    @app_commands.describe(item="구매할 꽃가루 상점 아이템")
+    @app_commands.autocomplete(item=pollen_item_autocomplete)
+    @app_commands.checks.cooldown(3, 5.0, key=lambda i: (i.guild_id, i.user.id))
+    @app_commands.guild_only()
+    async def pollen_buy(self, interaction: discord.Interaction, item: str) -> None:
+        try:
+            item_id = int(item)
+        except ValueError:
+            await interaction.response.send_message(
+                "꽃가루 상점 목록에서 아이템을 골라 주세요.", ephemeral=True
+            )
+            return
+
+        unlimited = access.has_unlimited_currency(interaction.user)
+        try:
+            purchased, user, owned = await self.bot.db.purchase(
+                interaction.user.id, item_id, unlimited=unlimited, shop="pollen"
+            )
+        except UnknownItem:
+            await interaction.response.send_message(
+                "꽃가루 상점에 없는 아이템이에요. `/꽃가루상점`에서 확인해 주세요.",
+                ephemeral=True,
+            )
+            return
+        except ShopUnavailable:
+            await interaction.response.send_message("판매 기간이 끝난 아이템이에요.", ephemeral=True)
+            return
+        except OutOfStock:
+            await interaction.response.send_message("재고가 모두 떨어졌어요.", ephemeral=True)
+            return
+        except ShopLimitReached:
+            await interaction.response.send_message("구매 가능 횟수를 모두 사용했어요.", ephemeral=True)
+            return
+        except InsufficientFunds as exc:
+            await interaction.response.send_message(
+                f"꽃가루가 부족해요. 필요 **{exc.required:,}** · 보유 **{exc.owned:,}**",
+                ephemeral=True,
+            )
+            return
+
+        embed = discord.Embed(
+            title=f"{purchased['name']} 구매 완료",
+            description="인벤토리에 넣었어요. `/사용`으로 효과를 적용할 수 있어요.",
+            colour=0x8FD694,
+        )
+        embed.add_field(
+            name="가격",
+            value=f"꽃가루 {purchased['price_amount']:,}",
             inline=True,
         )
         embed.add_field(name="보유 수량", value=f"{owned}개", inline=True)

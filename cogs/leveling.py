@@ -10,6 +10,7 @@ import discord
 from discord.ext import commands
 
 import economy
+import ui
 from config import settings
 
 if TYPE_CHECKING:
@@ -53,24 +54,33 @@ class LevelingCog(commands.Cog, name="성장"):
 
         low, high = sorted((settings.xp_min, settings.xp_max))
         gained = random.randint(low, high)
-        character, levels = await self.bot.db.add_xp(message.author.id, gained)
+        character, levels, rewards = await self.bot.db.add_xp(message.author.id, gained)
         await self.bot.db.bump_quest(message.author.id, "chat")
 
         announce = guild_settings["levelup_announce"]
         announce_enabled = settings.levelup_announce if announce is None else bool(announce)
         if levels > 0 and announce_enabled:
-            await self._announce(message, character, levels, guild_settings["announce_channel_id"])
+            await self._announce(
+                message,
+                character,
+                levels,
+                rewards,
+                guild_settings["announce_channel_id"],
+            )
 
     async def _announce(
         self,
         message: discord.Message,
         character: dict[str, Any],
         levels: int,
+        rewards: dict[str, int],
         channel_id: int | None,
     ) -> None:
         lines = [
             f"🎉 {message.author.mention} 님이 **Lv.{character['level']}** 이 되었습니다! (+{levels}레벨)"
         ]
+        if rewards:
+            lines.append(f"레벨업 보상: {ui.reward_text(rewards)}")
         if economy.is_level_capped(character["level"], character["star"]):
             lines.append("레벨 상한에 도달했어요. `/돌파`로 성급을 올리면 더 성장할 수 있어요.")
 

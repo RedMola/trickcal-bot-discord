@@ -12,6 +12,7 @@ from typing import Final
 # ---------------------------------------------------------------- 재화
 CURRENCIES: Final[tuple[str, ...]] = (
     "gold",
+    "pollen",
     "crayon",
     "eleif",
     "macaron",
@@ -22,6 +23,7 @@ CURRENCIES: Final[tuple[str, ...]] = (
 
 CURRENCY_NAMES: Final[dict[str, str]] = {
     "gold": "골드",
+    "pollen": "꽃가루",
     "crayon": "크레용",
     "eleif": "엘리프",
     "macaron": "모카롱",
@@ -32,6 +34,7 @@ CURRENCY_NAMES: Final[dict[str, str]] = {
 
 STARTING_BALANCE: Final[dict[str, int]] = {
     "gold": 1000,
+    "pollen": 0,
     "crayon": 100,
     "eleif": 0,
     "macaron": 0,
@@ -184,6 +187,36 @@ def breakthrough_cost(star: int) -> dict[str, int] | None:
 def aside_cost(aside_level: int) -> int:
     """어사이드 레벨을 1 올리는 데 필요한 슈카롱."""
     return 5 * max(aside_level, 1)
+
+
+# 레벨업 보상: 매 레벨 골드, 5레벨마다 엘리프, 10레벨마다 모카롱,
+# 15레벨마다 크레용을 추가로 지급한다.
+LEVEL_UP_GOLD_BASE: Final[int] = 100
+LEVEL_UP_GOLD_PER_LEVEL: Final[int] = 25
+
+
+def level_up_rewards(level: int) -> dict[str, int]:
+    """해당 레벨에 도달했을 때 받는 보상."""
+    level = max(level, 1)
+    rewards: dict[str, int] = {
+        "gold": LEVEL_UP_GOLD_BASE + level * LEVEL_UP_GOLD_PER_LEVEL
+    }
+    if level % 5 == 0:
+        rewards["eleif"] = 1
+    if level % 10 == 0:
+        rewards["macaron"] = 10
+    if level % 15 == 0:
+        rewards["crayon"] = 20
+    return rewards
+
+
+def level_up_rewards_between(start_level: int, end_level: int) -> dict[str, int]:
+    """여러 레벨을 한 번에 올렸을 때 받는 보상 합계."""
+    total: dict[str, int] = {}
+    for level in range(max(start_level, 0) + 1, max(end_level, 0) + 1):
+        for currency, amount in level_up_rewards(level).items():
+            total[currency] = total.get(currency, 0) + amount
+    return total
 
 
 def apply_xp(level: int, xp: int, star: int, gained: int) -> Progress:
@@ -358,10 +391,10 @@ GARDEN_SLOTS: Final[int] = 4
 GARDEN_LUCKY_MULTIPLIER: Final[int] = 2
 
 GARDEN_CROPS: Final[tuple[Crop, ...]] = (
-    Crop("moka", "모카롱 새싹", 300, 30 * 60, "macaron", 56, 0.10, "\U0001F331"),
-    Crop("crayon", "크레용 꽃", 500, 120 * 60, "crayon", 52, 0.10, "\U0001F337"),
-    Crop("gold", "황금 열매", 800, 240 * 60, "gold", 1100, 0.08, "\U0001F33B"),
-    Crop("marshmallow", "마시멜로 솜", 900, 480 * 60, "marshmallow", 30, 0.10, "\U0001F361"),
+    Crop("moka", "모카롱 새싹", 300, 30 * 60, "pollen", 90, 0.10, "\U0001F331"),
+    Crop("crayon", "크레용 꽃", 500, 120 * 60, "pollen", 260, 0.10, "\U0001F337"),
+    Crop("gold", "황금 열매", 800, 240 * 60, "pollen", 600, 0.08, "\U0001F33B"),
+    Crop("marshmallow", "마시멜로 솜", 900, 480 * 60, "pollen", 1400, 0.10, "\U0001F361"),
 )
 GARDEN_BY_KEY: Final[dict[str, Crop]] = {crop.key: crop for crop in GARDEN_CROPS}
 

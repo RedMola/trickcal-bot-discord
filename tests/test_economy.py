@@ -46,6 +46,23 @@ class EconomyRulesTest(unittest.TestCase):
         self.assertEqual(economy.day_key(now=moment), "2026-01-02")
 
 
+class LevelUpRewardTest(unittest.TestCase):
+    def test_level_rewards_milestones(self) -> None:
+        self.assertEqual(economy.level_up_rewards(2), {"gold": 150})
+        self.assertEqual(
+            economy.level_up_rewards(10), {"gold": 350, "eleif": 1, "macaron": 10}
+        )
+        self.assertEqual(
+            economy.level_up_rewards(15),
+            {"gold": 475, "eleif": 1, "crayon": 20},
+        )
+        self.assertNotIn("pollen", economy.level_up_rewards(5))
+        self.assertEqual(
+            economy.level_up_rewards_between(1, 3),
+            {"gold": 150 + 175},
+        )
+
+
 class CombatPowerTest(unittest.TestCase):
     def test_combat_power_breakdown(self) -> None:
         self.assertEqual(economy.level_power(10), 1000)

@@ -218,7 +218,7 @@ class SocialCog(commands.Cog, name="소셜"):
         )
         embed.add_field(
             name="5. 소셜",
-            value="`/프로필` · `/랭킹` · `/리더보드` · `/시즌` · `/장비` · `/템검색`",
+            value="`/프로필` · `/랭킹` · `/리더보드` · `/시즌` · `/장비` · `/템검색` · `/꽃가루상점`",
             inline=False,
         )
         embed.add_field(

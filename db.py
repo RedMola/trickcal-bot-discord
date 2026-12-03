@@ -18,7 +18,7 @@ from typing import Any, Callable
 import economy
 import gear
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -73,6 +73,7 @@ BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     user_id             INTEGER PRIMARY KEY,
     gold                INTEGER NOT NULL DEFAULT 1000,
+    pollen              INTEGER NOT NULL DEFAULT 0,
     crayon              INTEGER NOT NULL DEFAULT 100,
     eleif               INTEGER NOT NULL DEFAULT 0,
     macaron             INTEGER NOT NULL DEFAULT 0,
@@ -113,7 +114,8 @@ CREATE TABLE IF NOT EXISTS shop_items (
     stock           INTEGER,                   -- NULL 이면 무제한
     per_user_limit  INTEGER,                   -- NULL 이면 제한 없음
     available_until INTEGER,                   -- NULL 이면 기간 제한 없음
-    enabled         INTEGER NOT NULL DEFAULT 1
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    shop            TEXT NOT NULL DEFAULT 'general' -- 'general' | 'pollen'
 );
 
 CREATE TABLE IF NOT EXISTS inventory (
@@ -225,6 +227,17 @@ SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int 
     ("크레용 대용량", "사용하면 크레용 300개", "eleif", 3, "currency", "crayon", 300, None, None, None),
     ("한정 모카롱 상자", "재고 30개 · 1인 2회 · 7일 한정", "gold", 1000, "currency", "macaron", 400, 30, 2, 168),
     ("요리 랜덤 상자", "사용하면 요리 1개를 무작위로 획득", "gold", 1500, "dish", None, 1, None, None, None),
+]
+
+# 꽃가루 전용 상점. 정원에서만 얻는 꽃가루로만 구매한다.
+POLLEN_SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int | None, int | None]] = [
+    ("모카롱 꽃다발", "사용하면 모카롱 50개", "pollen", 250, "currency", "macaron", 50, None, None, None),
+    ("크레용 꽃묶음", "사용하면 크레용 40개", "pollen", 400, "currency", "crayon", 40, None, None, None),
+    ("마시멜로 솜꽃", "사용하면 마시멜로 20개", "pollen", 650, "currency", "marshmallow", 20, None, None, None),
+    ("슈카롱 꽃열매", "사용하면 슈카롱 15개", "pollen", 900, "currency", "shukaron", 15, None, None, None),
+    ("경험치 꽃가루", "사용하면 경험치 300", "pollen", 350, "xp", None, 300, None, None, None),
+    ("엘리프 꽃씨", "사용하면 엘리프 1개", "pollen", 1200, "currency", "eleif", 1, None, None, None),
+    ("황금 꽃가루", "사용하면 골드 1,000개", "pollen", 600, "currency", "gold", 1000, None, None, None),
 ]
 
 
@@ -394,8 +407,8 @@ class Database:
         if "active_character_id" not in user_columns:
             self.conn.execute("ALTER TABLE users ADD COLUMN active_character_id INTEGER")
 
-        # v2 -> v3: 던전 재화 2종 추가
-        for column in ("apostle", "marshmallow"):
+        # v2 -> v3: 던전 재화 2종 추가 / v14 -> v15: 꽃가루 추가
+        for column in ("apostle", "marshmallow", "pollen"):
             if column not in user_columns:
                 self.conn.execute(
                     f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
@@ -470,6 +483,10 @@ class Database:
         for column in ("stock", "per_user_limit", "available_until"):
             if column not in shop_columns:
                 self.conn.execute(f"ALTER TABLE shop_items ADD COLUMN {column} INTEGER")
+        if "shop" not in shop_columns:
+            self.conn.execute(
+                "ALTER TABLE shop_items ADD COLUMN shop TEXT NOT NULL DEFAULT 'general'"
+            )
 
         # v0 -> v2: users 테이블에 있던 성장 정보를 캐릭터로 옮긴다.
         if {"level", "xp", "star", "aside_level"} <= user_columns:
@@ -513,15 +530,18 @@ class Database:
 
     def _seed_items(self) -> None:
         now = int(time.time())
-        for item in SHOP_SEED:
-            available_until = now + item[9] * 3600 if item[9] else None
-            self.conn.execute(
-                "INSERT INTO shop_items "
-                "(name, description, price_currency, price_amount, reward_kind, "
-                " reward_currency, reward_amount, stock, per_user_limit, available_until) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING",
-                (*item[:9], available_until),
-            )
+        for seed, shop in ((SHOP_SEED, "general"), (POLLEN_SHOP_SEED, "pollen")):
+            for item in seed:
+                available_until = now + item[9] * 3600 if item[9] else None
+                self.conn.execute(
+                    "INSERT INTO shop_items "
+                    "(name, description, price_currency, price_amount, reward_kind, "
+                    " reward_currency, reward_amount, stock, per_user_limit, "
+                    " available_until, shop) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(name) DO NOTHING",
+                    (*item[:9], available_until, shop),
+                )
 
     # ------------------------------------------------------------------ 공통 헬퍼
 
@@ -766,7 +786,9 @@ class Database:
             self._revoke_currency_sync, user_id, currency, amount, actor_id, detail
         )
 
-    async def add_xp(self, user_id: int, amount: int) -> tuple[dict[str, Any], int]:
+    async def add_xp(
+        self, user_id: int, amount: int
+    ) -> tuple[dict[str, Any], int, dict[str, int]]:
         return await self._run(self._add_xp_sync, user_id, amount)
 
     async def bump_quest(self, user_id: int, quest_key: str, amount: int = 1) -> None:
@@ -814,12 +836,33 @@ class Database:
             raise
         return self._fetch_user(user_id)
 
-    def _add_xp_sync(self, user_id: int, amount: int) -> tuple[dict[str, Any], int]:
+    def _add_xp_sync(
+        self, user_id: int, amount: int
+    ) -> tuple[dict[str, Any], int, dict[str, int]]:
         if amount < 0:
             raise ValueError("amount must be non-negative")
         self._ensure_user(user_id)
         character = self._ensure_character(user_id)
         amount = economy.apply_skill_bonus(amount, character["skill_level"])
+        self._tx_begin()
+        try:
+            progress, rewards = self._apply_xp_in_tx(
+                user_id, character, amount, "level up"
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_character(character["id"]), progress.levels_gained, rewards
+
+    def _apply_xp_in_tx(
+        self,
+        user_id: int,
+        character: dict[str, Any],
+        amount: int,
+        detail: str,
+    ) -> tuple[economy.Progress, dict[str, int]]:
+        """트랜잭션 안에서 경험치를 적용하고 레벨업 보상을 지급한다."""
         progress = economy.apply_xp(
             character["level"], character["xp"], character["star"], amount
         )
@@ -827,7 +870,17 @@ class Database:
             "UPDATE characters SET level = ?, xp = ? WHERE id = ?",
             (progress.level, progress.xp, character["id"]),
         )
-        return self._fetch_character(character["id"]), progress.levels_gained
+        rewards = economy.level_up_rewards_between(
+            character["level"], progress.level
+        )
+        if rewards:
+            self._grant_in_tx(
+                user_id,
+                rewards,
+                "level_up",
+                f"Lv.{character['level']}->{progress.level} {detail}".strip(),
+            )
+        return progress, rewards
 
     def _bump_quest_sync(self, user_id: int, quest_key: str, amount: int = 1) -> None:
         if quest_key not in economy.QUEST_BY_KEY:
@@ -1039,13 +1092,19 @@ class Database:
 
     # ------------------------------------------------------------------ 상점·인벤토리
 
-    async def list_items(self, include_disabled: bool = False) -> list[dict[str, Any]]:
-        return await self._run(self._list_items_sync, include_disabled)
+    async def list_items(
+        self, include_disabled: bool = False, shop: str | None = "general"
+    ) -> list[dict[str, Any]]:
+        return await self._run(self._list_items_sync, include_disabled, shop)
 
     async def purchase(
-        self, user_id: int, item_id: int, unlimited: bool = False
+        self,
+        user_id: int,
+        item_id: int,
+        unlimited: bool = False,
+        shop: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any], int]:
-        return await self._run(self._purchase_sync, user_id, item_id, unlimited)
+        return await self._run(self._purchase_sync, user_id, item_id, unlimited, shop)
 
     async def inventory(self, user_id: int) -> list[dict[str, Any]]:
         return await self._run(self._inventory_sync, user_id)
@@ -1058,15 +1117,24 @@ class Database:
     async def history(self, user_id: int, limit: int = 10) -> list[dict[str, Any]]:
         return await self._run(self._history_sync, user_id, limit)
 
-    def _list_items_sync(self, include_disabled: bool) -> list[dict[str, Any]]:
-        query = "SELECT * FROM shop_items"
+    def _list_items_sync(
+        self, include_disabled: bool, shop: str | None
+    ) -> list[dict[str, Any]]:
+        conditions: list[str] = []
+        params: list[Any] = []
         if not include_disabled:
-            query += " WHERE enabled = 1"
+            conditions.append("enabled = 1")
+        if shop is not None:
+            conditions.append("shop = ?")
+            params.append(shop)
+        query = "SELECT * FROM shop_items"
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
         query += " ORDER BY id"
-        return [dict(row) for row in self.conn.execute(query)]
+        return [dict(row) for row in self.conn.execute(query, params)]
 
     def _purchase_sync(
-        self, user_id: int, item_id: int, unlimited: bool
+        self, user_id: int, item_id: int, unlimited: bool, shop: str | None
     ) -> tuple[dict[str, Any], dict[str, Any], int]:
         item_row = self.conn.execute(
             "SELECT * FROM shop_items WHERE id = ?", (item_id,)
@@ -1074,6 +1142,8 @@ class Database:
         if item_row is None:
             raise UnknownItem(item_id)
         item = dict(item_row)
+        if shop is not None and item["shop"] != shop:
+            raise UnknownItem(item_id)
 
         self._ensure_user(user_id)
         self._tx_begin()
@@ -1179,12 +1249,8 @@ class Database:
                 )
                 rolled = dish.key
             elif item["reward_kind"] == "xp":
-                progress = economy.apply_xp(
-                    character["level"], character["xp"], character["star"], item["reward_amount"]
-                )
-                self.conn.execute(
-                    "UPDATE characters SET level = ?, xp = ? WHERE id = ?",
-                    (progress.level, progress.xp, character["id"]),
+                self._apply_xp_in_tx(
+                    user_id, character, item["reward_amount"], item["name"]
                 )
             else:
                 raise ValueError(f"unknown reward kind: {item['reward_kind']}")
