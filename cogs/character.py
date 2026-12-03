@@ -14,10 +14,11 @@ from discord.ext import commands
 
 import access
 import economy
+import gear
 import i18n
 import roles
 import ui
-from db import InsufficientFunds, MaxSkillLevelReached
+from db import InsufficientFunds, MaxGearRankReached, MaxSkillLevelReached
 
 if TYPE_CHECKING:
     from main import TrickcalBot
@@ -146,6 +147,74 @@ class CharacterCog(commands.Cog, name="사도"):
         embed.set_footer(text="스킬은 채팅 경험치 획득량을 늘려 줍니다")
         await interaction.response.send_message(
             embeds=[embed, ui.wallet_embed(user, updated, title="현재 상태", unlimited=unlimited)]
+        )
+
+    @app_commands.command(
+        name=i18n.command_name("gear-upgrade", "장비강화"),
+        description=i18n.description(
+            "Upgrade your gear rank with gold and crayons.",
+            "골드와 크레용으로 장비 랭크를 올립니다.",
+        ),
+    )
+    @app_commands.checks.cooldown(2, 5.0, key=lambda i: (i.guild_id, i.user.id))
+    @app_commands.guild_only()
+    async def gear_upgrade(self, interaction: discord.Interaction) -> None:
+        profile = await self.bot.db.get_profile(interaction.user.id)
+        character = profile["character"]
+        rank = int(character.get("gear_rank", 1))
+        if rank >= economy.MAX_GEAR_RANK:
+            await interaction.response.send_message(
+                f"장비가 이미 최대 랭크(**RANK {economy.MAX_GEAR_RANK}**)예요.",
+                ephemeral=True,
+            )
+            return
+
+        cost = economy.gear_upgrade_cost(rank)
+        unlimited = access.has_unlimited_currency(interaction.user)
+        try:
+            updated, user, cost = await self.bot.db.upgrade_gear(
+                interaction.user.id, unlimited=unlimited
+            )
+        except InsufficientFunds as exc:
+            label = "골드" if exc.currency == "gold" else "크레용"
+            await interaction.response.send_message(
+                f"{label}이(가) 부족해요. 필요: **{exc.required:,}** · 보유: **{exc.owned:,}**",
+                ephemeral=True,
+            )
+            return
+        except MaxGearRankReached:
+            await interaction.response.send_message(
+                "장비가 이미 최대 랭크예요.", ephemeral=True
+            )
+            return
+
+        before = gear.gear_power_for_rank(rank)
+        after = gear.gear_power_for_rank(int(updated["gear_rank"]))
+        embed = discord.Embed(
+            title=f"장비 RANK {rank} → {updated['gear_rank']}",
+            description=f"{interaction.user.mention} 님의 장비가 강화되었어요.",
+            colour=0x8AC6D1,
+        )
+        embed.add_field(
+            name="사용한 재화",
+            value=(
+                "무한 지출 권한"
+                if unlimited
+                else f"골드 {cost['gold']:,} · 크레용 {cost['crayon']:,}"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="장비 전투력",
+            value=f"{before:,} → **{after:,}** (+{after - before:,})",
+            inline=False,
+        )
+        embed.set_footer(text="장비 전투력은 랭크별 6부위 평균 능력치로 계산됩니다")
+        await interaction.response.send_message(
+            embeds=[
+                embed,
+                ui.wallet_embed(user, updated, title="현재 상태", unlimited=unlimited),
+            ]
         )
 
 

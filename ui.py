@@ -8,6 +8,7 @@ from typing import Any
 import discord
 
 import economy
+import gear
 
 KIND_LABELS = {
     "grant": "지급",
@@ -92,6 +93,15 @@ def skill_text(character: dict[str, Any]) -> str:
     )
 
 
+def gear_text(character: dict[str, Any]) -> str:
+    """장비 랭크와 장비 전투력."""
+    rank = max(1, min(int(character.get("gear_rank", 1)), economy.MAX_GEAR_RANK))
+    return (
+        f"장비 **RANK {rank}** / {economy.MAX_GEAR_RANK}"
+        f" · 전투력 +{format_number(gear.gear_power_for_rank(rank))}"
+    )
+
+
 def wallet_embed(
     user: dict[str, Any],
     character: dict[str, Any],
@@ -109,7 +119,7 @@ def wallet_embed(
         name=f"사도 · {character['name']}",
         value=(
             f"{star_text(character['star'])}\n{aside_text(character)}\n"
-            f"{traits_text(character)}\n{skill_text(character)}"
+            f"{traits_text(character)}\n{skill_text(character)}\n{gear_text(character)}"
         ),
         inline=True,
     )
@@ -124,18 +134,22 @@ def profile_embed(
     character = profile["character"]
     embed = wallet_embed(user, character, title=title, unlimited=unlimited)
     power = profile.get("power", 0)
-    rank = profile.get("board_rank") or {}
+    rank = profile.get("combat_rank") or {}
     rank_text = (
-        f"보드 랭킹 **{rank['rank']}위** / {rank['total']}명"
+        f"서버 **{rank['rank']}위** / {rank['total']}명"
         if rank.get("rank")
-        else "보드 랭킹 아직 순위에 없음"
+        else "아직 순위에 없음"
     )
+    board_power = profile.get("board_power", 0)
     embed.add_field(
-        name="사도 보드",
+        name="종합 전투력",
         value=(
-            f"전투력 **{format_number(power)}** · "
-            f"던전·정원 보상 +{economy.board_bonus_pct(power)}%\n"
-            f"{rank_text}"
+            f"**{format_number(power)}** · {rank_text}\n"
+            f"보드 {format_number(board_power)}"
+            f" · 레벨 {format_number(profile.get('level_power', 0))}"
+            f" · 스킬 {format_number(profile.get('skill_power', 0))}"
+            f" · 장비 {format_number(profile.get('gear_power', 0))}\n"
+            f"던전·정원 보상 +{economy.board_bonus_pct(board_power)}%"
         ),
         inline=False,
     )
@@ -237,20 +251,37 @@ def quests_embed(quests: list[dict[str, Any]]) -> discord.Embed:
     return embed
 
 
-def ranking_embed(rows: list[dict[str, Any]], title: str = "랭킹") -> discord.Embed:
+def ranking_embed(
+    rows: list[dict[str, Any]],
+    title: str = "랭킹",
+    me: dict[str, Any] | None = None,
+    footer: str | None = None,
+) -> discord.Embed:
     embed = discord.Embed(title=title, colour=0xFFD166)
     if not rows:
         embed.description = "아직 기록이 없어요."
-        return embed
-    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
-    lines = []
-    for index, row in enumerate(rows, start=1):
-        prefix = medals.get(index, f"`{index}`")
-        lines.append(
-            f"{prefix} <@{row['user_id']}> · **{row['name']}** "
-            f"Lv.{row['level']} {star_text(row['star'])}"
+    else:
+        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+        lines = []
+        for index, row in enumerate(rows, start=1):
+            prefix = medals.get(index, f"`{index}`")
+            line = (
+                f"{prefix} <@{row['user_id']}> · **{row['name']}** "
+                f"Lv.{row['level']} {star_text(row['star'])}"
+            )
+            if "power" in row:
+                line += f" · 전투력 **{format_number(row['power'])}**"
+            lines.append(line)
+        embed.description = "\n".join(lines)
+    if me and me.get("rank"):
+        embed.set_footer(
+            text=(
+                f"내 순위 {me['rank']}/{me['total']} · "
+                f"전투력 {format_number(me['power'])}"
+            )
         )
-    embed.description = "\n".join(lines)
+    elif footer:
+        embed.set_footer(text=footer)
     return embed
 
 

@@ -32,6 +32,12 @@ class GearCatalogTest(unittest.TestCase):
     def test_search_has_no_false_positive(self) -> None:
         self.assertEqual(self.catalog.search("존재하지 않는 장비"), [])
 
+    def test_rank_power_increases(self) -> None:
+        powers = [self.catalog.power_for_rank(rank) for rank in range(1, gear.MAX_RANK + 1)]
+        self.assertGreater(powers[0], 0)
+        self.assertEqual(powers, sorted(powers))
+        self.assertGreater(powers[-1], powers[0])
+
 
 if __name__ == "__main__":
     unittest.main()

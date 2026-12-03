@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 import economy
+import gear
 from db import (
     AsideLocked,
     AttendanceAlreadyClaimed,
@@ -11,6 +12,7 @@ from db import (
     DishMissing,
     GardenFull,
     InsufficientFunds,
+    MaxGearRankReached,
     MaxSkillLevelReached,
     InvalidTransfer,
     QuestAlreadyClaimed,
@@ -36,7 +38,68 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(profile["character"]["level"], 1)
         self.assertEqual(profile["character"]["star"], 1)
         self.assertEqual(profile["character"]["aside_level"], 1)
+        self.assertEqual(profile["character"]["gear_rank"], 1)
         self.assertEqual(len(profile["characters"]), 1)
+
+    async def test_combat_power_and_rank(self) -> None:
+        profile = await self.db.get_profile(1)
+        expected = (
+            economy.level_power(profile["character"]["level"])
+            + economy.skill_power(profile["character"]["skill_level"])
+            + profile["board_power"]
+            + profile["gear_power"]
+        )
+        self.assertEqual(profile["power"], expected)
+        self.assertEqual(profile["combat_rank"]["rank"], 1)
+        self.assertEqual(profile["combat_rank"]["total"], 1)
+
+    async def test_gear_upgrade_increases_power(self) -> None:
+        await self.db.add_currency(1, "gold", 10_000)
+        await self.db.add_currency(1, "crayon", 1_000)
+        before = await self.db.get_profile(1)
+        updated, user, cost = await self.db.upgrade_gear(1)
+        self.assertEqual(updated["gear_rank"], 2)
+        self.assertEqual(cost, economy.gear_upgrade_cost(1))
+        self.assertEqual(
+            user["gold"], economy.STARTING_BALANCE["gold"] + 10_000 - cost["gold"]
+        )
+        after = await self.db.get_profile(1)
+        self.assertEqual(after["gear_power"], gear.gear_power_for_rank(2))
+        self.assertGreater(after["power"], before["power"])
+
+    async def test_gear_upgrade_blocked_at_max_rank(self) -> None:
+        await self.db.get_profile(1)
+        self.db.conn.execute(
+            "UPDATE characters SET gear_rank = ? WHERE user_id = 1",
+            (economy.MAX_GEAR_RANK,),
+        )
+        self.db.conn.commit()
+        with self.assertRaises(MaxGearRankReached):
+            await self.db.upgrade_gear(1)
+
+    async def test_combat_leaderboard_orders_by_power(self) -> None:
+        await self.db.add_xp(2, 500)
+        rows = await self.db.combat_leaderboard(10)
+        self.assertEqual(rows[0]["user_id"], 2)
+        rank = await self.db.combat_rank(1)
+        self.assertEqual(rank["rank"], 2)
+        self.assertEqual(rank["total"], 2)
+
+    async def test_leaderboard_channel_settings(self) -> None:
+        await self.db.update_guild_settings(
+            1, leaderboard_channel_id=123, leaderboard_message_id=456
+        )
+        settings = await self.db.get_guild_settings(1)
+        self.assertEqual(settings["leaderboard_channel_id"], 123)
+        self.assertEqual(settings["leaderboard_message_id"], 456)
+        rows = await self.db.leaderboard_channels()
+        self.assertEqual(rows, [
+            {
+                "guild_id": 1,
+                "leaderboard_channel_id": 123,
+                "leaderboard_message_id": 456,
+            }
+        ])
 
     async def test_currency_and_ledger(self) -> None:
         await self.db.add_currency(1, "gold", 250, detail="test")

@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 import economy
+import gear
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS characters (
     star        INTEGER NOT NULL DEFAULT 1,
     aside_level INTEGER NOT NULL DEFAULT 1,
     skill_level INTEGER NOT NULL DEFAULT 1,
+    gear_rank   INTEGER NOT NULL DEFAULT 1,
     role_class  TEXT NOT NULL DEFAULT '딜러',
     aside_name  TEXT NOT NULL DEFAULT '',
     personality TEXT NOT NULL DEFAULT '활발',
@@ -180,7 +182,9 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     leave_channel_id    INTEGER,
     welcome_message     TEXT,
     leave_message       TEXT,
-    onboarding_enabled  INTEGER NOT NULL DEFAULT 1
+    onboarding_enabled  INTEGER NOT NULL DEFAULT 1,
+    leaderboard_channel_id INTEGER,
+    leaderboard_message_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS guild_role_mappings (
@@ -276,6 +280,10 @@ class DishMissing(Exception):
 
 class MaxSkillLevelReached(Exception):
     """스킬이 이미 최대 레벨일 때."""
+
+
+class MaxGearRankReached(Exception):
+    """장비 랭크가 이미 최대일 때."""
 
 
 class GardenFull(Exception):
@@ -402,6 +410,12 @@ class Database:
                 "ALTER TABLE characters ADD COLUMN skill_level INTEGER NOT NULL DEFAULT 1"
             )
 
+        # v13 -> v14: 장비 랭크
+        if "gear_rank" not in character_columns:
+            self.conn.execute(
+                "ALTER TABLE characters ADD COLUMN gear_rank INTEGER NOT NULL DEFAULT 1"
+            )
+
         # v9 -> v10: 역할군·어사이드 이름·성격
         for column, ddl in (
             ("role_class", "TEXT NOT NULL DEFAULT '딜러'"),
@@ -421,6 +435,8 @@ class Database:
             ("welcome_message", "TEXT"),
             ("leave_message", "TEXT"),
             ("onboarding_enabled", "INTEGER NOT NULL DEFAULT 1"),
+            ("leaderboard_channel_id", "INTEGER"),
+            ("leaderboard_message_id", "INTEGER"),
         ):
             if column not in guild_settings_columns:
                 self.conn.execute(f"ALTER TABLE guild_settings ADD COLUMN {column} {ddl}")
@@ -630,13 +646,21 @@ class Database:
             )
         ]
         user["active_character_id"] = character["id"]
-        power = self._board_state_sync(user_id)["power"]
+        board_power = self._board_state_sync(user_id)["power"]
+        gear_power = gear.gear_power_for_rank(character.get("gear_rank", 1))
         return {
             "user": user,
             "character": character,
             "characters": characters,
-            "power": power,
-            "bonus_pct": economy.board_bonus_pct(power),
+            "power": economy.combat_power(
+                character["level"], character["skill_level"], board_power, gear_power
+            ),
+            "board_power": board_power,
+            "gear_power": gear_power,
+            "level_power": economy.level_power(character["level"]),
+            "skill_power": economy.skill_power(character["skill_level"]),
+            "bonus_pct": economy.board_bonus_pct(board_power),
+            "combat_rank": self._combat_rank_sync(user_id),
             "board_rank": self._board_rank_sync(user_id),
         }
 
@@ -849,6 +873,38 @@ class Database:
             self._rollback()
             raise
         return self._fetch_character(character["id"]), self._fetch_user(user_id)
+
+    async def upgrade_gear(
+        self, user_id: int, unlimited: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
+        return await self._run(self._upgrade_gear_sync, user_id, unlimited)
+
+    def _upgrade_gear_sync(
+        self, user_id: int, unlimited: bool
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
+        self._ensure_user(user_id)
+        character = self._ensure_character(user_id)
+        self._tx_begin()
+        try:
+            character = self._fetch_character(character["id"])
+            rank = int(character.get("gear_rank", 1))
+            if rank >= economy.MAX_GEAR_RANK:
+                raise MaxGearRankReached
+            cost = economy.gear_upgrade_cost(rank)
+            if not unlimited:
+                user = self._fetch_user(user_id)
+                self._spend_in_tx(
+                    user, cost, "gear_upgrade", f"gear rank {rank}->{rank + 1}"
+                )
+            self.conn.execute(
+                "UPDATE characters SET gear_rank = gear_rank + 1 WHERE id = ?",
+                (character["id"],),
+            )
+            self._commit()
+        except BaseException:
+            self._rollback()
+            raise
+        return self._fetch_character(character["id"]), self._fetch_user(user_id), cost
 
     # ------------------------------------------------------------------ 성장 명령
 
@@ -1281,6 +1337,22 @@ class Database:
 
     async def leaderboard(self, limit: int = 10) -> list[dict[str, Any]]:
         return await self._run(self._leaderboard_sync, limit)
+
+    async def combat_leaderboard(self, limit: int = 10) -> list[dict[str, Any]]:
+        return await self._run(self._combat_leaderboard_sync, limit)
+
+    async def combat_rank(self, user_id: int) -> dict[str, Any]:
+        return await self._run(self._combat_rank_sync, user_id)
+
+    async def leaderboard_channels(self) -> list[dict[str, Any]]:
+        return await self._run(self._leaderboard_channels_sync)
+
+    def _leaderboard_channels_sync(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT guild_id, leaderboard_channel_id, leaderboard_message_id "
+            "FROM guild_settings WHERE leaderboard_channel_id IS NOT NULL"
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     async def active_characters(self) -> list[dict[str, Any]]:
         return await self._run(self._active_characters_sync)
@@ -1824,6 +1896,60 @@ class Database:
             row = self.conn.execute("SELECT * FROM seasons WHERE id = ?", (cursor.lastrowid,)).fetchone()
         return dict(row)
 
+    def _combat_scores_sync(self) -> list[dict[str, Any]]:
+        """모든 유저의 종합 전투력을 계산해 높은 순으로 돌려준다."""
+        users = self.conn.execute(
+            "SELECT u.user_id, c.id AS character_id, c.name, c.level, c.xp, c.star, "
+            "c.skill_level, c.gear_rank FROM users u "
+            "JOIN characters c ON c.id = u.active_character_id"
+        ).fetchall()
+        paints = self._board_paint_map_sync()
+
+        scores: list[dict[str, Any]] = []
+        for user in users:
+            own_map = paints.get(user["user_id"], {})
+            own = own_map.get(user["character_id"], set())
+            totals = economy.board_totals(
+                own, _shared_paints(own_map, user["character_id"])
+            )
+            board_power = economy.board_power(totals)
+            gear_power = gear.gear_power_for_rank(user["gear_rank"])
+            scores.append(
+                {
+                    "user_id": user["user_id"],
+                    "name": user["name"],
+                    "level": user["level"],
+                    "star": user["star"],
+                    "skill_level": user["skill_level"],
+                    "gear_rank": user["gear_rank"],
+                    "board_power": board_power,
+                    "gear_power": gear_power,
+                    "power": economy.combat_power(
+                        user["level"], user["skill_level"], board_power, gear_power
+                    ),
+                }
+            )
+        scores.sort(key=lambda row: (-row["power"], row["user_id"]))
+        return scores
+
+    def _combat_leaderboard_sync(self, limit: int) -> list[dict[str, Any]]:
+        scores = self._combat_scores_sync()[: max(1, min(limit, 25))]
+        result: list[dict[str, Any]] = []
+        for rank, row in enumerate(scores, start=1):
+            entry = dict(row)
+            entry["rank"] = rank
+            result.append(entry)
+        return result
+
+    def _combat_rank_sync(self, user_id: int) -> dict[str, Any]:
+        self._ensure_user(user_id)
+        self._ensure_character(user_id)
+        scores = self._combat_scores_sync()
+        for index, row in enumerate(scores, start=1):
+            if row["user_id"] == user_id:
+                return {"rank": index, "total": len(scores), "power": row["power"]}
+        return {"rank": None, "total": len(scores), "power": 0}
+
     def _leaderboard_sync(self, limit: int) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT c.user_id, c.name, c.level, c.xp, c.star, c.aside_level FROM characters c "
@@ -1874,9 +2000,18 @@ class Database:
                 "welcome_message": None,
                 "leave_message": None,
                 "onboarding_enabled": 1,
+                "leaderboard_channel_id": None,
+                "leaderboard_message_id": None,
             }
         result = dict(row)
-        for key in ("welcome_channel_id", "leave_channel_id", "welcome_message", "leave_message"):
+        for key in (
+            "welcome_channel_id",
+            "leave_channel_id",
+            "welcome_message",
+            "leave_message",
+            "leaderboard_channel_id",
+            "leaderboard_message_id",
+        ):
             result.setdefault(key, None)
         result.setdefault("onboarding_enabled", 1)
         return result
@@ -1885,7 +2020,7 @@ class Database:
         allowed = {
             "announce_channel_id", "xp_cooldown", "levelup_announce",
             "welcome_channel_id", "leave_channel_id", "welcome_message", "leave_message",
-            "onboarding_enabled",
+            "onboarding_enabled", "leaderboard_channel_id", "leaderboard_message_id",
         }
         updates = {key: value for key, value in fields.items() if key in allowed}
         if not updates:

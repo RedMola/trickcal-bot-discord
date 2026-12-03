@@ -49,6 +49,11 @@ UNLIMITED_TRANSFER_PERMISSION: Final[str] = "administrator"
 # ---------------------------------------------------------------- 성장
 MAX_STAR: Final[int] = 5
 MAX_ASIDE_LEVEL: Final[int] = 10
+MAX_GEAR_RANK: Final[int] = 11
+
+# 종합 전투력 가중치
+COMBAT_POWER_PER_LEVEL: Final[int] = 100
+COMBAT_POWER_PER_SKILL_LEVEL: Final[int] = 250
 # 어사이드는 5성부터 열린다.
 ASIDE_UNLOCK_STAR: Final[int] = 5
 DEFAULT_CLASS: Final[str] = "딜러"
@@ -86,6 +91,34 @@ BREAKTHROUGH_COSTS: Final[dict[int, dict[str, int]]] = {
     3: {"gold": 4000, "crayon": 300},
     4: {"gold": 10000, "crayon": 800},
 }
+
+# ---------------------------------------------------------------- 종합 전투력
+
+def level_power(level: int) -> int:
+    """레벨이 기여하는 전투력."""
+    return max(level, 1) * COMBAT_POWER_PER_LEVEL
+
+
+def skill_power(skill_level: int) -> int:
+    """스킬 레벨이 기여하는 전투력."""
+    return max(skill_level, 1) * COMBAT_POWER_PER_SKILL_LEVEL
+
+
+def combat_power(level: int, skill_level: int, board_power: int, gear_power: int) -> int:
+    """레벨·스킬·보드·장비를 합친 종합 전투력."""
+    return (
+        level_power(level)
+        + skill_power(skill_level)
+        + max(board_power, 0)
+        + max(gear_power, 0)
+    )
+
+
+def gear_upgrade_cost(rank: int) -> dict[str, int]:
+    """현재 장비 랭크에서 다음 랭크로 올리는 비용."""
+    level = max(1, min(rank, MAX_GEAR_RANK - 1))
+    return {"gold": 1000 * level, "crayon": 100 * level}
+
 
 # ---------------------------------------------------------------- 출석
 ATTENDANCE_BASE: Final[dict[str, int]] = {"gold": 200, "crayon": 20}

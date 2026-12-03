@@ -46,6 +46,20 @@ class EconomyRulesTest(unittest.TestCase):
         self.assertEqual(economy.day_key(now=moment), "2026-01-02")
 
 
+class CombatPowerTest(unittest.TestCase):
+    def test_combat_power_breakdown(self) -> None:
+        self.assertEqual(economy.level_power(10), 1000)
+        self.assertEqual(economy.skill_power(3), 750)
+        self.assertEqual(economy.combat_power(10, 3, 500, 1200), 3450)
+
+    def test_gear_upgrade_cost(self) -> None:
+        self.assertEqual(economy.gear_upgrade_cost(1), {"gold": 1000, "crayon": 100})
+        self.assertEqual(
+            economy.gear_upgrade_cost(economy.MAX_GEAR_RANK - 1),
+            {"gold": 10000, "crayon": 1000},
+        )
+
+
 class SkillRulesTest(unittest.TestCase):
     def test_skill_cost(self) -> None:
         self.assertEqual(economy.skill_cost(1), {"marshmallow": 5})
