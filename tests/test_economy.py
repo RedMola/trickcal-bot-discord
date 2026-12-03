@@ -82,26 +82,52 @@ class CombatPowerTest(unittest.TestCase):
 
     def test_gear_enhance_costs(self) -> None:
         self.assertEqual(
-            economy.gear_enhance_cost(0), {"refine_stone": 4, "gold": 20_000}
+            economy.gear_enhance_cost(1, 0), {"gold": 20_000, "refine_stone": 4}
         )
         self.assertEqual(
-            economy.gear_enhance_cost(economy.MAX_GEAR_ENHANCE - 1),
-            {"refine_stone": 20, "gold": 100_000},
+            economy.gear_enhance_cost(4, economy.MAX_GEAR_ENHANCE - 1),
+            {"gold": 100_000, "refine_stone": 20},
         )
-        self.assertEqual(economy.gear_enhance_refund(5), 30)
+        self.assertEqual(
+            economy.gear_enhance_cost(5, 0), {"gold": 20_000, "refine_stone_mid": 4}
+        )
+        self.assertEqual(
+            economy.gear_enhance_cost(8, 0),
+            {"gold": 20_000, "refine_stone_high": 4},
+        )
+        self.assertEqual(economy.gear_enhance_refund(1, 5), {"refine_stone": 30})
+        self.assertEqual(
+            economy.gear_refund_total(1, [5, 1]), {"refine_stone": 32}
+        )
         self.assertEqual(economy.MAX_GEAR_ENHANCE, 5)
+
+    def test_gear_rank_level_required(self) -> None:
+        self.assertEqual(economy.gear_rank_level_required(1), 0)
+        self.assertEqual(economy.gear_rank_level_required(5), 42)
+        self.assertEqual(economy.gear_rank_level_required(7), 70)
+        self.assertEqual(economy.gear_rank_level_required(10), 112)
+        self.assertTrue(economy.gear_rank_level_ok(42, 5))
+        self.assertFalse(economy.gear_rank_level_ok(41, 5))
 
     def test_gear_rank_up_cost(self) -> None:
         self.assertEqual(
             economy.gear_rank_up_cost(1), {"gold": 40_000, "refine_stone": 8}
         )
         self.assertEqual(
-            economy.gear_rank_up_cost(economy.MAX_GEAR_RANK - 1),
-            {"gold": 220_000, "refine_stone": 44},
+            economy.gear_rank_up_cost(7),
+            {"gold": 160_000, "refine_stone_high": 32},
         )
 
 
 class SkillRulesTest(unittest.TestCase):
+    def test_skill_cap_follows_aside(self) -> None:
+        self.assertEqual(economy.SKILL_BASE_MAX_LEVEL, 10)
+        self.assertEqual(economy.skill_level_cap(1), 10)
+        self.assertEqual(economy.skill_level_cap(2), 11)
+        self.assertEqual(economy.skill_level_cap(4), 13)
+        self.assertEqual(economy.skill_level_cap(10), 13)
+        self.assertEqual(economy.skill_required_aside(11), 2)
+
     def test_skill_cost_table(self) -> None:
         self.assertEqual(
             economy.skill_cost(1), {"marshmallow": 15, "gold": 20_000}

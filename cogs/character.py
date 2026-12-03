@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -19,10 +19,12 @@ import i18n
 import roles
 import ui
 from db import (
+    GearLevelTooLow,
     InsufficientFunds,
     MaxGearEnhanceReached,
     MaxGearRankReached,
     MaxSkillLevelReached,
+    SkillLevelCapped,
 )
 
 if TYPE_CHECKING:
@@ -38,6 +40,160 @@ GEAR_SLOT_CHOICES = [
     app_commands.Choice(name=f"{index}부위", value=index)
     for index in range(1, gear.GEAR_SLOT_COUNT + 1)
 ]
+
+
+def _rank_up_preview_embed(state: dict[str, Any]) -> discord.Embed:
+    """랭크업 전후 전투력과 비용을 보여 주는 확인 임베드."""
+    rank = state["rank"]
+    next_rank = rank + 1
+    current_power = state["power"]
+    next_power = gear.gear_power(next_rank, {})
+    diff = next_power - current_power
+    embed = discord.Embed(
+        title=f"장비 랭크업 · RANK {rank} → {next_rank}",
+        description="6부위를 다음 랭크 장비로 교체합니다. 강화는 초기화돼요.",
+        colour=0x8AC6D1,
+    )
+    embed.add_field(
+        name="장비 전투력",
+        value=f"{current_power:,} → **{next_power:,}** ({diff:+,})",
+        inline=False,
+    )
+    embed.add_field(
+        name="비용",
+        value=ui.cost_text(state["next_rank_cost"]),
+        inline=True,
+    )
+    embed.add_field(
+        name="강화 반환",
+        value=ui.reward_text(state["refund"]) if state["refund"] else "없음",
+        inline=True,
+    )
+    required_level = int(state.get("next_rank_level", 0) or 0)
+    if required_level:
+        level = int(state.get("level", 1))
+        mark = "충족" if level >= required_level else f"부족 (현재 Lv.{level})"
+        embed.add_field(
+            name="필요 사도 레벨",
+            value=f"Lv.{required_level} · {mark}",
+            inline=True,
+        )
+    if diff < 0:
+        embed.add_field(
+            name="주의",
+            value="지금 강화가 높아 랭크업 직후 전투력이 떨어질 수 있어요.",
+            inline=False,
+        )
+    embed.set_footer(text="60초 안에 선택해 주세요")
+    return embed
+
+
+def _rank_up_result_embed(
+    interaction: discord.Interaction,
+    character: dict[str, Any],
+    cost: dict[str, int],
+    refund: dict[str, int],
+    unlimited: bool,
+) -> discord.Embed:
+    rank = int(character["gear_rank"])
+    embed = discord.Embed(
+        title=f"장비 RANK {rank - 1} → {rank}",
+        description=(
+            f"{interaction.user.mention} 님의 장비 6부위가 "
+            f"RANK {rank} 장비로 교체되었어요."
+        ),
+        colour=0x8AC6D1,
+    )
+    embed.add_field(
+        name="사용한 재료",
+        value="무한 지출 권한" if unlimited else ui.cost_text(cost),
+        inline=True,
+    )
+    embed.add_field(
+        name="장비 전투력",
+        value=f"**{character['gear_power']:,}**",
+        inline=True,
+    )
+    if refund:
+        embed.add_field(
+            name="강화 반환",
+            value=f"{ui.reward_text(refund)} (강화 초기화)",
+            inline=True,
+        )
+    embed.set_footer(text="랭크업하면 6부위 강화가 초기화됩니다")
+    return embed
+
+
+class GearRankUpView(discord.ui.View):
+    """랭크업을 확인 버튼으로 한 번 더 묻는다."""
+
+    def __init__(self, cog: "CharacterCog", user_id: int) -> None:
+        super().__init__(timeout=60)
+        self.cog = cog
+        self.user_id = user_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                "내 장비만 랭크업할 수 있어요.", ephemeral=True
+            )
+            return False
+        return True
+
+    async def _close(
+        self, interaction: discord.Interaction, embed: discord.Embed
+    ) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        self.stop()
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    @discord.ui.button(label="랭크업", style=discord.ButtonStyle.danger)
+    async def confirm(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        unlimited = access.has_unlimited_currency(interaction.user)
+        try:
+            character, _user, cost, refund = await self.cog.bot.db.upgrade_gear(
+                self.user_id, unlimited=unlimited
+            )
+        except GearLevelTooLow as exc:
+            await interaction.response.send_message(
+                f"다음 랭크로 올리려면 사도 **Lv.{exc.required}**가 필요해요. "
+                f"(현재 Lv.{exc.level})",
+                ephemeral=True,
+            )
+            return
+        except InsufficientFunds as exc:
+            await interaction.response.send_message(
+                f"{economy.CURRENCY_NAMES[exc.currency]}이(가) 부족해요. "
+                f"필요: **{exc.required:,}** · 보유: **{exc.owned:,}**",
+                ephemeral=True,
+            )
+            return
+        except MaxGearRankReached:
+            await interaction.response.send_message(
+                "장비가 이미 최대 랭크예요.", ephemeral=True
+            )
+            return
+        await self._close(
+            interaction,
+            _rank_up_result_embed(interaction, character, cost, refund, unlimited),
+        )
+
+    @discord.ui.button(label="취소", style=discord.ButtonStyle.secondary)
+    async def cancel(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self._close(
+            interaction,
+            discord.Embed(
+                title="장비 랭크업 취소",
+                description="랭크업을 하지 않았어요.",
+                colour=0x95A5A6,
+            ),
+        )
 
 
 class CharacterCog(commands.Cog, name="사도"):
@@ -129,6 +285,16 @@ class CharacterCog(commands.Cog, name="사도"):
             )
             return
 
+        cap = economy.skill_level_cap(character.get("aside_level", 1))
+        if character["skill_level"] >= cap:
+            await interaction.response.send_message(
+                f"스킬이 지금 상한(**Lv.{cap}**)이에요. "
+                f"어사이드 **Lv.{economy.skill_required_aside(cap + 1)}**를 올리면 "
+                f"Lv.{cap + 1}까지 열려요.",
+                ephemeral=True,
+            )
+            return
+
         cost = economy.skill_cost(character["skill_level"])
         unlimited = access.has_unlimited_currency(interaction.user)
         try:
@@ -145,6 +311,14 @@ class CharacterCog(commands.Cog, name="사도"):
             return
         except MaxSkillLevelReached:
             await interaction.response.send_message("스킬이 이미 최대 레벨이에요.", ephemeral=True)
+            return
+        except SkillLevelCapped as exc:
+            await interaction.response.send_message(
+                f"스킬이 지금 상한(**Lv.{exc.cap}**)이에요. "
+                f"어사이드 **Lv.{exc.required_aside}**를 올리면 "
+                f"Lv.{exc.cap + 1}까지 열려요.",
+                ephemeral=True,
+            )
             return
 
         embed = discord.Embed(
@@ -234,58 +408,27 @@ class CharacterCog(commands.Cog, name="사도"):
     @app_commands.checks.cooldown(2, 5.0, key=lambda i: (i.guild_id, i.user.id))
     @app_commands.guild_only()
     async def gear_rank_up(self, interaction: discord.Interaction) -> None:
-        unlimited = access.has_unlimited_currency(interaction.user)
-        try:
-            character, user, cost, refund = await self.bot.db.upgrade_gear(
-                interaction.user.id, unlimited=unlimited
-            )
-        except MaxGearRankReached:
+        state = await self.bot.db.gear_state(interaction.user.id)
+        if state["next_rank_cost"] is None:
             await interaction.response.send_message(
                 f"장비가 이미 최대 랭크(**RANK {economy.MAX_GEAR_RANK}**)예요.",
                 ephemeral=True,
             )
             return
-        except InsufficientFunds as exc:
+        required = int(state.get("next_rank_level", 0) or 0)
+        if state["level"] < required:
             await interaction.response.send_message(
-                f"{economy.CURRENCY_NAMES[exc.currency]}이(가) 부족해요. "
-                f"필요: **{exc.required:,}** · 보유: **{exc.owned:,}**",
+                f"다음 랭크(**RANK {state['rank'] + 1}**)로 올리려면 "
+                f"사도 **Lv.{required}**가 필요해요. (현재 Lv.{state['level']})\n"
+                "채팅으로 경험치를 모아 레벨을 올리고, 성급 상한에 막혔다면 "
+                "`/돌파`로 성급을 올려 주세요.",
                 ephemeral=True,
             )
             return
-
-        rank = int(character["gear_rank"])
-        embed = discord.Embed(
-            title=f"장비 RANK {rank - 1} → {rank}",
-            description=(
-                f"{interaction.user.mention} 님의 장비 6부위가 "
-                f"RANK {rank} 장비로 교체되었어요."
-            ),
-            colour=0x8AC6D1,
-        )
-        embed.add_field(
-            name="사용한 재료",
-            value="무한 지출 권한" if unlimited else ui.cost_text(cost),
-            inline=True,
-        )
-        embed.add_field(
-            name="장비 전투력",
-            value=f"**{character['gear_power']:,}**",
-            inline=True,
-        )
-        if refund["refine_stone"] > 0:
-            embed.add_field(
-                name="강화 반환",
-                value=f"{ui.reward_text(refund)} (강화 초기화)",
-                inline=True,
-            )
-        embed.set_footer(text="랭크업하면 6부위 강화가 초기화됩니다")
         await interaction.response.send_message(
-            embeds=[
-                embed,
-                ui.wallet_embed(
-                    user, character, title="현재 상태", unlimited=unlimited
-                ),
-            ]
+            embed=_rank_up_preview_embed(state),
+            view=GearRankUpView(self, interaction.user.id),
+            ephemeral=True,
         )
 
 

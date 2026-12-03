@@ -7,7 +7,14 @@ class DungeonRulesTest(unittest.TestCase):
     def test_dungeon_definitions(self) -> None:
         self.assertEqual(
             [dungeon.name for dungeon in economy.DUNGEONS],
-            ["비밀의 베이커리", "GTA", "겟츄크레용", "클론 팩토리", "슈가 프리"],
+            [
+                "비밀의 베이커리",
+                "GTA",
+                "겟츄크레용",
+                "클론 팩토리",
+                "슈가 프리",
+                "장비 제련소",
+            ],
         )
         for dungeon in economy.DUNGEONS:
             self.assertIn(dungeon.currency, economy.CURRENCIES)
@@ -17,6 +24,7 @@ class DungeonRulesTest(unittest.TestCase):
         self.assertEqual(economy.DUNGEONS[2].currency, "crayon")
         self.assertEqual(economy.DUNGEONS[3].currency, "apostle")
         self.assertEqual(economy.DUNGEONS[4].currency, "marshmallow")
+        self.assertEqual(economy.DUNGEONS[5].currency, "refine_stone")
 
     def test_reward_only_after_full_tick(self) -> None:
         tick = economy.DUNGEON_TICK_SECONDS

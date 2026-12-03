@@ -18,6 +18,8 @@ CURRENCIES: Final[tuple[str, ...]] = (
     "macaron",
     "shukaron",
     "refine_stone",
+    "refine_stone_mid",
+    "refine_stone_high",
     "common_cert",
     "apostle",
     "marshmallow",
@@ -33,7 +35,9 @@ CURRENCY_NAMES: Final[dict[str, str]] = {
     "eleif": "엘리프",
     "macaron": "모카롱",
     "shukaron": "슈카롱",
-    "refine_stone": "제련석",
+    "refine_stone": "하급 제련석",
+    "refine_stone_mid": "중급 제련석",
+    "refine_stone_high": "상급 제련석",
     "common_cert": "1성 공동 교단 증명서",
     "apostle": "사도 증명서",
     "marshmallow": "마시멜로",
@@ -49,6 +53,8 @@ STARTING_BALANCE: Final[dict[str, int]] = {
     "macaron": 0,
     "shukaron": 0,
     "refine_stone": 0,
+    "refine_stone_mid": 0,
+    "refine_stone_high": 0,
     "common_cert": 0,
     "apostle": 0,
     "marshmallow": 0,
@@ -134,40 +140,109 @@ def combat_power(level: int, skill_level: int, board_power: int, gear_power: int
     )
 
 
-# 장비 강화(+1~+5) 비용. 실제 트릭컬의 +1강 비용(하급 제련석 4 + 골드 20,000)을
+# 제련석은 랭크 구간에 따라 하급·중급·상급을 쓴다.
+GEAR_STONE_BY_RANK: Final[dict[int, str]] = {
+    1: "refine_stone",
+    2: "refine_stone",
+    3: "refine_stone",
+    4: "refine_stone",
+    5: "refine_stone_mid",
+    6: "refine_stone_mid",
+    7: "refine_stone_mid",
+    8: "refine_stone_high",
+    9: "refine_stone_high",
+    10: "refine_stone_high",
+    11: "refine_stone_high",
+}
+
+# 장비 강화(+1~+5) 비용. 실제 트릭컬의 +1강 비용(제련석 4 + 골드 20,000)을
 # 기준으로 단계마다 선형으로 올린 근사치다. 공개된 단계별 전체 표는 없다.
-GEAR_ENHANCE_COSTS: Final[dict[int, dict[str, int]]] = {
-    1: {"refine_stone": 4, "gold": 20_000},
-    2: {"refine_stone": 8, "gold": 40_000},
-    3: {"refine_stone": 12, "gold": 60_000},
-    4: {"refine_stone": 16, "gold": 80_000},
-    5: {"refine_stone": 20, "gold": 100_000},
+GEAR_ENHANCE_AMOUNTS: Final[dict[int, int]] = {
+    1: 4,
+    2: 8,
+    3: 12,
+    4: 16,
+    5: 20,
+}
+GEAR_ENHANCE_GOLD: Final[dict[int, int]] = {
+    1: 20_000,
+    2: 40_000,
+    3: 60_000,
+    4: 80_000,
+    5: 100_000,
 }
 
 
-def gear_enhance_cost(enhance: int) -> dict[str, int]:
-    """현재 강화 단계에서 다음 단계(+1)로 올리는 비용."""
+def gear_stone(rank: int) -> str:
+    """해당 장비 랭크에 쓰는 제련석 키."""
+    clamped = max(1, min(int(rank), MAX_GEAR_RANK))
+    return GEAR_STONE_BY_RANK.get(clamped, "refine_stone")
+
+
+def gear_enhance_cost(rank: int, enhance: int) -> dict[str, int]:
+    """현재 랭크·강화 단계에서 다음 단계(+1)로 올리는 비용."""
     target = max(0, min(enhance, MAX_GEAR_ENHANCE - 1)) + 1
-    return dict(GEAR_ENHANCE_COSTS[target])
+    return {
+        "gold": GEAR_ENHANCE_GOLD[target],
+        gear_stone(rank): GEAR_ENHANCE_AMOUNTS[target],
+    }
 
 
-def gear_enhance_refund(enhance: int) -> int:
+def gear_enhance_refund(rank: int, enhance: int) -> dict[str, int]:
     """랭크업으로 강화가 초기화될 때 돌려받는 제련석(투입량의 절반)."""
     spent = sum(
-        GEAR_ENHANCE_COSTS[level]["refine_stone"]
+        GEAR_ENHANCE_AMOUNTS[level]
         for level in range(1, max(0, min(enhance, MAX_GEAR_ENHANCE)) + 1)
     )
-    return spent // 2
+    return {gear_stone(rank): spent // 2} if spent else {}
+
+
+def gear_refund_total(rank: int, enhances: list[int] | tuple[int, ...]) -> dict[str, int]:
+    """6부위 강화를 모두 초기화할 때 돌려받는 제련석 합계."""
+    total: dict[str, int] = {}
+    for enhance in enhances:
+        for currency, amount in gear_enhance_refund(rank, enhance).items():
+            total[currency] = total.get(currency, 0) + amount
+    return total
 
 
 def gear_rank_up_cost(rank: int) -> dict[str, int]:
     """현재 장비 랭크에서 6부위를 다음 랭크로 한 번에 올리는 비용.
 
     실제 트릭컬은 장비 재료·도안으로 6부위를 제작하지만, 봇은 제련석과 골드로
-    단순화했다.
+    단순화했다. 제련석 등급은 다음 랭크의 구간을 따른다.
     """
     target = max(1, min(rank, MAX_GEAR_RANK - 1)) + 1
-    return {"gold": 20_000 * target, "refine_stone": 4 * target}
+    return {"gold": 20_000 * target, gear_stone(target): 4 * target}
+
+
+# 랭크업에 필요한 사도 레벨. 실제 트릭컬은 2023년 11월 패치로 장비 레벨 제한이
+# 폐지됐지만, 봇에서는 성장 페이싱을 위해 폐지 전 제한을 기준으로 둔다.
+# 공개된 폐지 전 제한은 6랭 42 · 7랭 56 · 8랭 70이고, 9~11랭은 +14씩 늘린 근사치다.
+GEAR_RANK_LEVEL: Final[dict[int, int]] = {
+    1: 0,
+    2: 0,
+    3: 0,
+    4: 0,
+    5: 0,
+    6: 42,
+    7: 56,
+    8: 70,
+    9: 84,
+    10: 98,
+    11: 112,
+}
+
+
+def gear_rank_level_required(rank: int) -> int:
+    """현재 랭크에서 다음 랭크로 올리는 데 필요한 사도 레벨."""
+    target = max(1, min(int(rank), MAX_GEAR_RANK - 1)) + 1
+    return GEAR_RANK_LEVEL.get(target, 0)
+
+
+def gear_rank_level_ok(level: int, rank: int) -> bool:
+    """현재 레벨로 해당 랭크업이 가능한지."""
+    return max(int(level), 1) >= gear_rank_level_required(rank)
 
 
 # ---------------------------------------------------------------- 출석
@@ -189,6 +264,7 @@ QUEST_TEMPLATES: Final[tuple[Quest, ...]] = (
     Quest("chat", "대화 10회", 10, {"gold": 300}),
     Quest("purchase", "상점에서 1회 구매", 1, {"crayon": 30}),
     Quest("breakthrough", "돌파 1회", 1, {"shukaron": 10}),
+    Quest("gear_enhance", "장비 강화 1회", 1, {"refine_stone": 4}),
 )
 QUEST_BY_KEY: Final[dict[str, Quest]] = {quest.key: quest for quest in QUEST_TEMPLATES}
 
@@ -333,6 +409,7 @@ DUNGEONS: Final[tuple[Dungeon, ...]] = (
     Dungeon("getchu", "겟츄크레용", "crayon", 8),
     Dungeon("clone", "클론 팩토리", "apostle", 1),
     Dungeon("sugarfree", "슈가 프리", "marshmallow", 3),
+    Dungeon("forge", "장비 제련소", "refine_stone", 3),
 )
 DUNGEON_BY_KEY: Final[dict[str, Dungeon]] = {dungeon.key: dungeon for dungeon in DUNGEONS}
 
@@ -347,6 +424,8 @@ def dungeon_reward(elapsed_seconds: float, per_tick: int) -> tuple[int, float]:
 
 # ---------------------------------------------------------------- 스킬
 MAX_SKILL_LEVEL: Final[int] = 13
+# 실제 트릭컬은 기본 상한 10레벨이고, 어사이드를 승급할수록 상한이 1씩 열린다.
+SKILL_BASE_MAX_LEVEL: Final[int] = 10
 SKILL_XP_BONUS_PCT: Final[int] = 3
 
 # 실제 트릭컬 스킬 강화표(2~13레벨). 하급 마시멜로는 기존 marshmallow 키를 쓴다.
@@ -365,6 +444,17 @@ SKILL_COSTS: Final[dict[int, dict[str, int]]] = {
     12: {"marshmallow": 200, "marshmallow_mid": 70, "marshmallow_high": 50, "gold": 100_000},
     13: {"marshmallow": 240, "marshmallow_mid": 100, "marshmallow_high": 70, "gold": 200_000},
 }
+
+
+def skill_level_cap(aside_level: int) -> int:
+    """어사이드 레벨로 열리는 스킬 상한. 어사이드 Lv.1 → 10, Lv.4 → 13."""
+    bonus = max(0, int(aside_level) - 1)
+    return min(MAX_SKILL_LEVEL, SKILL_BASE_MAX_LEVEL + bonus)
+
+
+def skill_required_aside(cap: int) -> int:
+    """해당 스킬 상한을 열기 위한 최소 어사이드 레벨."""
+    return max(1, int(cap) - SKILL_BASE_MAX_LEVEL + 1)
 
 
 def skill_cost(skill_level: int) -> dict[str, int]:

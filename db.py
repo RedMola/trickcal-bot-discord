@@ -18,7 +18,7 @@ from typing import Any, Callable
 import economy
 import gear
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 DUNGEON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dungeon_channels (
@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS users (
     macaron             INTEGER NOT NULL DEFAULT 0,
     shukaron            INTEGER NOT NULL DEFAULT 0,
     refine_stone        INTEGER NOT NULL DEFAULT 0,
+    refine_stone_mid    INTEGER NOT NULL DEFAULT 0,
+    refine_stone_high   INTEGER NOT NULL DEFAULT 0,
     common_cert         INTEGER NOT NULL DEFAULT 0,
     apostle             INTEGER NOT NULL DEFAULT 0,
     marshmallow         INTEGER NOT NULL DEFAULT 0,
@@ -234,7 +236,9 @@ SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int 
     ("모카롱 한 봉지", "사용하면 모카롱 50개", "gold", 250, "currency", "macaron", 50, None, None, None),
     ("크레파스 세트", "사용하면 크레파스 40개", "gold", 400, "currency", "crayon", 40, None, None, None),
     ("슈카롱 결정", "사용하면 슈카롱 20개", "gold", 650, "currency", "shukaron", 20, None, None, None),
-    ("제련석 꾸러미", "사용하면 제련석 5개", "gold", 600, "currency", "refine_stone", 5, None, None, None),
+    ("하급 제련석 꾸러미", "사용하면 하급 제련석 5개", "gold", 600, "currency", "refine_stone", 5, None, None, None),
+    ("중급 제련석 꾸러미", "사용하면 중급 제련석 5개", "gold", 3_000, "currency", "refine_stone_mid", 5, None, None, None),
+    ("상급 제련석 꾸러미", "사용하면 상급 제련석 5개", "gold", 9_000, "currency", "refine_stone_high", 5, None, None, None),
     ("1성 공동 교단 증명서", "사용하면 1성 공동 교단 증명서 1개", "gold", 1500, "currency", "common_cert", 1, None, None, None),
     ("중급 마시멜로 꾸러미", "사용하면 중급 마시멜로 10개", "gold", 2500, "currency", "marshmallow_mid", 10, None, None, None),
     ("고급 마시멜로 꾸러미", "사용하면 고급 마시멜로 5개", "gold", 6000, "currency", "marshmallow_high", 5, None, None, None),
@@ -254,7 +258,9 @@ POLLEN_SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | Non
     ("중급 마시멜로 솜꽃", "사용하면 중급 마시멜로 10개", "pollen", 900, "currency", "marshmallow_mid", 10, None, None, None),
     ("고급 마시멜로 솜꽃", "사용하면 고급 마시멜로 5개", "pollen", 1800, "currency", "marshmallow_high", 5, None, None, None),
     ("슈카롱 꽃열매", "사용하면 슈카롱 15개", "pollen", 600, "currency", "shukaron", 15, None, None, None),
-    ("제련석 꽃가루", "사용하면 제련석 5개", "pollen", 800, "currency", "refine_stone", 5, None, None, None),
+    ("하급 제련석 꽃가루", "사용하면 하급 제련석 5개", "pollen", 800, "currency", "refine_stone", 5, None, None, None),
+    ("중급 제련석 꽃가루", "사용하면 중급 제련석 5개", "pollen", 4_000, "currency", "refine_stone_mid", 5, None, None, None),
+    ("상급 제련석 꽃가루", "사용하면 상급 제련석 5개", "pollen", 12_000, "currency", "refine_stone_high", 5, None, None, None),
     ("경험치 꽃가루", "사용하면 경험치 300", "pollen", 300, "xp", None, 300, None, None, None),
     ("엘리프 꽃씨", "사용하면 엘리프 1개", "pollen", 900, "currency", "eleif", 1, None, None, None),
     ("황금 꽃가루", "사용하면 골드 1,000개", "pollen", 1000, "currency", "gold", 1000, None, None, None),
@@ -315,8 +321,26 @@ class MaxSkillLevelReached(Exception):
     """스킬이 이미 최대 레벨일 때."""
 
 
+class SkillLevelCapped(Exception):
+    """어사이드 레벨이 낮아 스킬 상한에 막혔을 때."""
+
+    def __init__(self, cap: int, required_aside: int) -> None:
+        super().__init__(f"skill cap {cap}, needs aside {required_aside}")
+        self.cap = cap
+        self.required_aside = required_aside
+
+
 class MaxGearRankReached(Exception):
     """장비 랭크가 이미 최대일 때."""
+
+
+class GearLevelTooLow(Exception):
+    """사도 레벨이 낮아 장비 랭크업을 할 수 없을 때."""
+
+    def __init__(self, required: int, level: int) -> None:
+        super().__init__(f"gear rank needs level {required}, have {level}")
+        self.required = required
+        self.level = level
 
 
 class MaxGearEnhanceReached(Exception):
@@ -454,6 +478,8 @@ class Database:
             "marshmallow_mid",
             "marshmallow_high",
             "refine_stone",
+            "refine_stone_mid",
+            "refine_stone_high",
         ):
             if column not in user_columns:
                 self.conn.execute(
@@ -581,6 +607,8 @@ class Database:
             ("크레용 세트", "크레파스 세트"),
             ("크레용 대용량", "크레파스 대용량"),
             ("크레용 꽃묶음", "크레파스 꽃묶음"),
+            ("제련석 꾸러미", "하급 제련석 꾸러미"),
+            ("제련석 꽃가루", "하급 제련석 꽃가루"),
         ):
             old = self.conn.execute(
                 "SELECT id FROM shop_items WHERE name = ?", (old_name,)
@@ -1020,6 +1048,11 @@ class Database:
             character = self._fetch_character(character["id"])
             if character["skill_level"] >= economy.MAX_SKILL_LEVEL:
                 raise MaxSkillLevelReached
+            cap = economy.skill_level_cap(character["aside_level"])
+            if character["skill_level"] >= cap:
+                raise SkillLevelCapped(
+                    cap, economy.skill_required_aside(cap + 1)
+                )
             cost = economy.skill_cost(character["skill_level"])
             if not unlimited:
                 user = self._fetch_user(user_id)
@@ -1062,7 +1095,7 @@ class Database:
                     "enhance": enhance,
                     "power": gear.slot_power(rank, slot, enhance),
                     "next_cost": (
-                        economy.gear_enhance_cost(enhance)
+                        economy.gear_enhance_cost(rank, enhance)
                         if enhance < economy.MAX_GEAR_ENHANCE
                         else None
                     ),
@@ -1073,14 +1106,11 @@ class Database:
             "rank": rank,
             "max_rank": economy.MAX_GEAR_RANK,
             "max_enhance": economy.MAX_GEAR_ENHANCE,
+            "level": int(character.get("level", 1)),
             "slots": slots,
             "power": gear.gear_power(rank, enhances),
-            "refund": {
-                "refine_stone": sum(
-                    economy.gear_enhance_refund(enhance)
-                    for enhance in enhances.values()
-                )
-            },
+            "refund": economy.gear_refund_total(rank, list(enhances.values())),
+            "next_rank_level": economy.gear_rank_level_required(rank),
             "next_rank_cost": (
                 economy.gear_rank_up_cost(rank)
                 if rank < economy.MAX_GEAR_RANK
@@ -1105,7 +1135,9 @@ class Database:
             current = int(enhances.get(slot, 0))
             if current >= economy.MAX_GEAR_ENHANCE:
                 raise MaxGearEnhanceReached
-            cost = economy.gear_enhance_cost(current)
+            cost = economy.gear_enhance_cost(
+                int(character.get("gear_rank", 1)), current
+            )
             if not unlimited:
                 user = self._fetch_user(user_id)
                 self._spend_in_tx(
@@ -1119,6 +1151,7 @@ class Database:
                 "WHERE character_id = ? AND slot = ?",
                 (character["id"], slot),
             )
+            self._bump_quest_sync(user_id, "gear_enhance")
             self._commit()
         except BaseException:
             self._rollback()
@@ -1142,14 +1175,13 @@ class Database:
             rank = int(character.get("gear_rank", 1))
             if rank >= economy.MAX_GEAR_RANK:
                 raise MaxGearRankReached
+            required = economy.gear_rank_level_required(rank)
+            level = int(character.get("level", 1))
+            if level < required:
+                raise GearLevelTooLow(required, level)
             cost = economy.gear_rank_up_cost(rank)
             enhances = self._gear_rows_sync(character["id"])
-            refund = {
-                "refine_stone": sum(
-                    economy.gear_enhance_refund(enhance)
-                    for enhance in enhances.values()
-                )
-            }
+            refund = economy.gear_refund_total(rank, list(enhances.values()))
             if not unlimited:
                 user = self._fetch_user(user_id)
                 self._spend_in_tx(

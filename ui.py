@@ -88,12 +88,19 @@ def traits_text(character: dict[str, Any]) -> str:
 
 
 def skill_text(character: dict[str, Any]) -> str:
-    """스킬 레벨과 경험치 보너스."""
+    """스킬 레벨·상한·경험치 보너스."""
     level = character.get("skill_level", 1)
-    return (
+    cap = economy.skill_level_cap(character.get("aside_level", 1))
+    text = (
         f"스킬 **Lv.{level}** / {economy.MAX_SKILL_LEVEL}"
         f" · 경험치 +{economy.skill_bonus_pct(level)}%"
     )
+    if level >= cap and cap < economy.MAX_SKILL_LEVEL:
+        text += (
+            f"\n-# 어사이드 Lv.{economy.skill_required_aside(cap + 1)}에서 "
+            f"Lv.{cap + 1} 열림"
+        )
+    return text
 
 
 def gear_text(character: dict[str, Any]) -> str:
@@ -129,12 +136,16 @@ def gear_embed(state: dict[str, Any]) -> discord.Embed:
             lines.append("최대 강화")
         embed.add_field(name=slot["name"], value="\n".join(lines), inline=True)
     if state["next_rank_cost"]:
+        lines = [cost_text(state["next_rank_cost"])]
+        required = int(state.get("next_rank_level", 0) or 0)
+        if required:
+            level = int(state.get("level", 1))
+            mark = "충족" if level >= required else f"부족 · 현재 Lv.{level}"
+            lines.append(f"필요 사도 Lv.{required} ({mark})")
+        lines.append("6부위 강화가 초기화되고 제련석 절반을 돌려받아요.")
         embed.add_field(
             name=f"랭크업 {state['rank']} → {state['rank'] + 1}",
-            value=(
-                f"{cost_text(state['next_rank_cost'])}\n"
-                "6부위 강화가 초기화되고 제련석 절반을 돌려받아요."
-            ),
+            value="\n".join(lines),
             inline=False,
         )
     embed.set_footer(text="장비 능력치는 랭크별 사도 104명 같은 부위 평균입니다")

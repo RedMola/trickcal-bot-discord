@@ -36,6 +36,15 @@ class CogLoadTest(unittest.IsolatedAsyncioTestCase):
             await bot.tree.set_translator(i18n.KoreanTranslator())
             self.assertEqual(len(bot.cogs), len(EXTENSIONS))
             self.assertGreaterEqual(len(bot.tree.get_commands()), 20)
+            names = {command.name for command in bot.tree.get_commands()}
+            for name in (
+                "skill",
+                "gear",
+                "my-gear",
+                "gear-upgrade",
+                "gear-rankup",
+            ):
+                self.assertIn(name, names)
         finally:
             await bot.db.close()
             await bot.close()
