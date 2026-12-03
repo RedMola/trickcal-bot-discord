@@ -37,10 +37,13 @@ class GearCatalogTest(unittest.TestCase):
         self.assertGreater(powers[0], 0)
         self.assertEqual(powers, sorted(powers))
         self.assertGreater(powers[-1], powers[0])
+        self.assertGreater(
+            self.catalog.power_for_rank(13), self.catalog.power_for_rank(11)
+        )
 
     def test_six_slots_sum_to_rank_power(self) -> None:
         self.assertEqual(gear.GEAR_SLOT_COUNT, 6)
-        for rank in (1, 5, 11):
+        for rank in (1, 5, 11, 13):
             total = sum(
                 self.catalog.slot_power(rank, slot)
                 for slot in range(1, gear.GEAR_SLOT_COUNT + 1)

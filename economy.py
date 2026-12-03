@@ -42,7 +42,7 @@ CURRENCY_NAMES: Final[dict[str, str]] = {
     "apostle": "사도 증명서",
     "marshmallow": "마시멜로",
     "marshmallow_mid": "중급 마시멜로",
-    "marshmallow_high": "고급 마시멜로",
+    "marshmallow_high": "상급 마시멜로",
 }
 
 STARTING_BALANCE: Final[dict[str, int]] = {
@@ -71,7 +71,7 @@ UNLIMITED_TRANSFER_PERMISSION: Final[str] = "administrator"
 # ---------------------------------------------------------------- 성장
 MAX_STAR: Final[int] = 5
 MAX_ASIDE_LEVEL: Final[int] = 10
-MAX_GEAR_RANK: Final[int] = 11
+MAX_GEAR_RANK: Final[int] = 13
 # 장비는 6부위이며 부위마다 +5까지 강화할 수 있다.
 GEAR_SLOT_COUNT: Final[int] = 6
 MAX_GEAR_ENHANCE: Final[int] = 5
@@ -141,6 +141,7 @@ def combat_power(level: int, skill_level: int, board_power: int, gear_power: int
 
 
 # 제련석은 랭크 구간에 따라 하급·중급·상급을 쓴다.
+# 11랭까지는 공개 자료의 구간을 따르고, 12~13랭은 상급을 그대로 쓴다(근사치).
 GEAR_STONE_BY_RANK: Final[dict[int, str]] = {
     1: "refine_stone",
     2: "refine_stone",
@@ -153,6 +154,8 @@ GEAR_STONE_BY_RANK: Final[dict[int, str]] = {
     9: "refine_stone_high",
     10: "refine_stone_high",
     11: "refine_stone_high",
+    12: "refine_stone_high",
+    13: "refine_stone_high",
 }
 
 # 장비 강화(+1~+5) 비용. 실제 트릭컬의 +1강 비용(제련석 4 + 골드 20,000)을
@@ -218,7 +221,7 @@ def gear_rank_up_cost(rank: int) -> dict[str, int]:
 
 # 랭크업에 필요한 사도 레벨. 실제 트릭컬은 2023년 11월 패치로 장비 레벨 제한이
 # 폐지됐지만, 봇에서는 성장 페이싱을 위해 폐지 전 제한을 기준으로 둔다.
-# 공개된 폐지 전 제한은 6랭 42 · 7랭 56 · 8랭 70이고, 9~11랭은 +14씩 늘린 근사치다.
+# 공개된 폐지 전 제한은 6랭 42 · 7랭 56 · 8랭 70이고, 9~13랭은 +14씩 늘린 근사치다.
 GEAR_RANK_LEVEL: Final[dict[int, int]] = {
     1: 0,
     2: 0,
@@ -231,6 +234,8 @@ GEAR_RANK_LEVEL: Final[dict[int, int]] = {
     9: 84,
     10: 98,
     11: 112,
+    12: 126,
+    13: 140,
 }
 
 

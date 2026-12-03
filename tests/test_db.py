@@ -828,6 +828,11 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             " reward_currency, reward_amount) "
             "VALUES ('제련석 꾸러미', '사용하면 제련석 5개', 'gold', 600, "
             " 'currency', 'refine_stone', 5);"
+            "INSERT INTO shop_items "
+            "(name, description, price_currency, price_amount, reward_kind, "
+            " reward_currency, reward_amount) "
+            "VALUES ('고급 마시멜로 꾸러미', '사용하면 고급 마시멜로 5개', "
+            " 'gold', 6000, 'currency', 'marshmallow_high', 5);"
             "PRAGMA user_version = 17;"
         )
         connection.commit()
@@ -846,6 +851,8 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("중급 제련석 꾸러미", names)
             self.assertIn("상급 제련석 꾸러미", names)
             self.assertNotIn("제련석 꾸러미", names)
+            self.assertIn("상급 마시멜로 꾸러미", names)
+            self.assertNotIn("고급 마시멜로 꾸러미", names)
             self.assertEqual(
                 upgraded.conn.execute("PRAGMA user_version").fetchone()[0], 18
             )

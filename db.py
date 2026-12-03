@@ -241,7 +241,7 @@ SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | None, int 
     ("상급 제련석 꾸러미", "사용하면 상급 제련석 5개", "gold", 9_000, "currency", "refine_stone_high", 5, None, None, None),
     ("1성 공동 교단 증명서", "사용하면 1성 공동 교단 증명서 1개", "gold", 1500, "currency", "common_cert", 1, None, None, None),
     ("중급 마시멜로 꾸러미", "사용하면 중급 마시멜로 10개", "gold", 2500, "currency", "marshmallow_mid", 10, None, None, None),
-    ("고급 마시멜로 꾸러미", "사용하면 고급 마시멜로 5개", "gold", 6000, "currency", "marshmallow_high", 5, None, None, None),
+    ("상급 마시멜로 꾸러미", "사용하면 상급 마시멜로 5개", "gold", 6000, "currency", "marshmallow_high", 5, None, None, None),
     ("경험치 물약", "사용하면 경험치 300", "gold", 300, "xp", None, 300, None, None, None),
     ("엘리프 교환권", "사용하면 엘리프 1개", "macaron", 150, "currency", "eleif", 1, None, None, None),
     ("모카롱 특별 세트", "사용하면 모카롱 300개", "eleif", 2, "currency", "macaron", 300, None, None, None),
@@ -256,7 +256,7 @@ POLLEN_SHOP_SEED: list[tuple[str, str, str, int, str, str | None, int, int | Non
     ("크레파스 꽃묶음", "사용하면 크레파스 40개", "pollen", 340, "currency", "crayon", 40, None, None, None),
     ("마시멜로 솜꽃", "사용하면 마시멜로 20개", "pollen", 500, "currency", "marshmallow", 20, None, None, None),
     ("중급 마시멜로 솜꽃", "사용하면 중급 마시멜로 10개", "pollen", 900, "currency", "marshmallow_mid", 10, None, None, None),
-    ("고급 마시멜로 솜꽃", "사용하면 고급 마시멜로 5개", "pollen", 1800, "currency", "marshmallow_high", 5, None, None, None),
+    ("상급 마시멜로 솜꽃", "사용하면 상급 마시멜로 5개", "pollen", 1800, "currency", "marshmallow_high", 5, None, None, None),
     ("슈카롱 꽃열매", "사용하면 슈카롱 15개", "pollen", 600, "currency", "shukaron", 15, None, None, None),
     ("하급 제련석 꽃가루", "사용하면 하급 제련석 5개", "pollen", 800, "currency", "refine_stone", 5, None, None, None),
     ("중급 제련석 꽃가루", "사용하면 중급 제련석 5개", "pollen", 4_000, "currency", "refine_stone_mid", 5, None, None, None),
@@ -468,7 +468,7 @@ class Database:
             self.conn.execute("ALTER TABLE users ADD COLUMN active_character_id INTEGER")
 
         # v2 -> v3: 던전 재화 2종 / v14 -> v15: 꽃가루 /
-        # v15 -> v16: 공동 교단 증명서와 중급·고급 마시멜로 추가 /
+        # v15 -> v16: 공동 교단 증명서와 중급·상급 마시멜로 추가 /
         # v16 -> v17: 장비 강화 재료(제련석) 추가.
         for column in (
             "apostle",
@@ -609,6 +609,8 @@ class Database:
             ("크레용 꽃묶음", "크레파스 꽃묶음"),
             ("제련석 꾸러미", "하급 제련석 꾸러미"),
             ("제련석 꽃가루", "하급 제련석 꽃가루"),
+            ("고급 마시멜로 꾸러미", "상급 마시멜로 꾸러미"),
+            ("고급 마시멜로 솜꽃", "상급 마시멜로 솜꽃"),
         ):
             old = self.conn.execute(
                 "SELECT id FROM shop_items WHERE name = ?", (old_name,)

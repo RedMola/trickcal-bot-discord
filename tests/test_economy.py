@@ -106,6 +106,8 @@ class CombatPowerTest(unittest.TestCase):
         self.assertEqual(economy.gear_rank_level_required(5), 42)
         self.assertEqual(economy.gear_rank_level_required(7), 70)
         self.assertEqual(economy.gear_rank_level_required(10), 112)
+        self.assertEqual(economy.gear_rank_level_required(12), 140)
+        self.assertEqual(economy.MAX_GEAR_RANK, 13)
         self.assertTrue(economy.gear_rank_level_ok(42, 5))
         self.assertFalse(economy.gear_rank_level_ok(41, 5))
 
@@ -116,6 +118,10 @@ class CombatPowerTest(unittest.TestCase):
         self.assertEqual(
             economy.gear_rank_up_cost(7),
             {"gold": 160_000, "refine_stone_high": 32},
+        )
+        self.assertEqual(
+            economy.gear_rank_up_cost(12),
+            {"gold": 260_000, "refine_stone_high": 52},
         )
 
 
@@ -173,6 +179,9 @@ class SkillRulesTest(unittest.TestCase):
         )
         self.assertIn("marshmallow_mid", economy.CURRENCIES)
         self.assertIn("marshmallow_high", economy.CURRENCIES)
+        self.assertEqual(
+            economy.CURRENCY_NAMES["marshmallow_high"], "상급 마시멜로"
+        )
 
 
 if __name__ == "__main__":

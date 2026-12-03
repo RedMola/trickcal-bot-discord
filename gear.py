@@ -13,8 +13,13 @@ from pathlib import Path
 from statistics import mean
 from typing import Any, Final
 
+import economy
+
 DEFAULT_PATH: Final[Path] = Path(__file__).resolve().parent / "resources" / "trickcal_gear.json"
-MAX_RANK: Final[int] = 11
+# 실제 게임의 장비 최대 랭크. 값은 economy.MAX_GEAR_RANK 한 곳에서 관리하고
+# 여기서는 도감 쪽 이름으로만 다시 노출한다. 공개 도감 데이터는 11랭까지라
+# 12~13랭은 직전 랭크의 증가폭으로 이어 붙인 근사치를 쓴다.
+MAX_RANK: Final[int] = economy.MAX_GEAR_RANK
 # 사도 한 명은 장비를 6부위 착용한다.
 GEAR_SLOT_COUNT: Final[int] = 6
 # 강화 1단계마다 해당 부위 능력치가 오르는 비율(%).
@@ -49,7 +54,8 @@ class GearCatalog:
         self.slot_powers: dict[int, list[float]] = {}
         self.slot_types: dict[int, list[str]] = {}
         self.rank_powers: dict[int, int] = {}
-        for rank in range(1, MAX_RANK + 1):
+        data_rank = max((len(apostle.get("ranks", [])) for apostle in self.apostles), default=0)
+        for rank in range(1, min(MAX_RANK, data_rank) + 1):
             totals: list[list[int]] = [[] for _ in range(GEAR_SLOT_COUNT)]
             types: list[Counter[str]] = [Counter() for _ in range(GEAR_SLOT_COUNT)]
             for apostle in self.apostles:
@@ -71,6 +77,26 @@ class GearCatalog:
                 for counter in types
             ]
             # 6부위를 모두 합친 표준 전투력(강화 전).
+            self.rank_powers[rank] = sum(
+                round(power) for power in self.slot_powers[rank]
+            )
+
+        # 도감에 없는 상위 랭크는 마지막 구간의 증가폭을 그대로 이어 붙인다.
+        step = (
+            [
+                self.slot_powers[data_rank][index]
+                - self.slot_powers[data_rank - 1][index]
+                for index in range(GEAR_SLOT_COUNT)
+            ]
+            if data_rank >= 2
+            else [0.0] * GEAR_SLOT_COUNT
+        )
+        for rank in range(min(MAX_RANK, data_rank) + 1, MAX_RANK + 1):
+            previous = self.slot_powers[rank - 1]
+            self.slot_powers[rank] = [
+                previous[index] + step[index] for index in range(GEAR_SLOT_COUNT)
+            ]
+            self.slot_types[rank] = list(self.slot_types[data_rank])
             self.rank_powers[rank] = sum(
                 round(power) for power in self.slot_powers[rank]
             )
