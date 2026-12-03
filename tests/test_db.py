@@ -167,6 +167,18 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rank["rank"], 2)
         self.assertEqual(rank["total"], 2)
 
+    async def test_rank_refreshes_right_after_growth(self) -> None:
+        await self.db.add_xp(1, 500)
+        self.assertEqual((await self.db.combat_rank(1))["rank"], 1)
+        await self.db.add_xp(2, 5_000)
+        self.assertEqual((await self.db.combat_rank(1))["rank"], 2)
+        self.assertEqual((await self.db.combat_rank(2))["rank"], 1)
+
+    async def test_add_xp_bumps_chat_quest_in_same_call(self) -> None:
+        await self.db.add_xp(1, 10, quest_key="chat")
+        quests = {quest["key"]: quest for quest in await self.db.quests(1)}
+        self.assertEqual(quests["chat"]["progress"], 1)
+
     async def test_leaderboard_channel_settings(self) -> None:
         await self.db.update_guild_settings(
             1, leaderboard_channel_id=123, leaderboard_message_id=456

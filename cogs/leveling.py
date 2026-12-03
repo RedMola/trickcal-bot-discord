@@ -54,8 +54,9 @@ class LevelingCog(commands.Cog, name="성장"):
 
         low, high = sorted((settings.xp_min, settings.xp_max))
         gained = random.randint(low, high)
-        character, levels, rewards = await self.bot.db.add_xp(message.author.id, gained)
-        await self.bot.db.bump_quest(message.author.id, "chat")
+        character, levels, rewards = await self.bot.db.add_xp(
+            message.author.id, gained, quest_key="chat"
+        )
 
         announce = guild_settings["levelup_announce"]
         announce_enabled = settings.levelup_announce if announce is None else bool(announce)

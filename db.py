@@ -13,7 +13,7 @@ import sqlite3
 import time
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 import economy
 import gear
@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS board_gates (
     gate         INTEGER NOT NULL DEFAULT 1
 );
 """
+
 
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -397,11 +398,23 @@ def _shared_paints(paints: dict[int, set[str]], character_id: int) -> set[str]:
     return shared
 
 
+class _Rankings(NamedTuple):
+    """한 번 계산한 전투력·보드 순위와 유저별 순위 색인."""
+
+    combat: list[dict[str, Any]]
+    board: list[dict[str, Any]]
+    combat_ranks: dict[int, int]
+    board_ranks: dict[int, int]
+
+
 class Database:
     def __init__(self, path: str | Path) -> None:
         self._path = str(path)
         self._conn: sqlite3.Connection | None = None
         self._lock = asyncio.Lock()
+        # 전투력·보드 순위. 모든 유저를 훑어야 해서 한 번 계산해 두고
+        # 쓰기 트랜잭션이 시작될 때 버린다(_tx_begin).
+        self._ranking_cache: _Rankings | None = None
 
     # ------------------------------------------------------------------ 수명주기
 
@@ -435,6 +448,7 @@ class Database:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         self._conn = conn
+        self._ranking_cache = None
         self._migrate_sync()
 
     def _close_sync(self) -> None:
@@ -697,23 +711,33 @@ class Database:
         )
         return character
 
-    def _gear_rows_sync(self, character_id: int) -> dict[int, int]:
-        """캐릭터의 부위별 강화 단계. 없는 부위는 0으로 만들어 준다."""
-        for slot in range(1, gear.GEAR_SLOT_COUNT + 1):
-            self.conn.execute(
-                "INSERT OR IGNORE INTO character_gear (character_id, slot) VALUES (?, ?)",
-                (character_id, slot),
-            )
-        return {
-            row["slot"]: row["enhance"]
-            for row in self.conn.execute(
-                "SELECT slot, enhance FROM character_gear WHERE character_id = ?",
-                (character_id,),
-            )
-        }
+    def _ensure_gear_rows_sync(self, character_id: int) -> None:
+        """강화 행이 없는 부위를 0단계로 채운다(캐릭터를 만들 때 한 번만)."""
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO character_gear (character_id, slot) VALUES (?, ?)",
+            [(character_id, slot) for slot in range(1, gear.GEAR_SLOT_COUNT + 1)],
+        )
 
-    def _ensure_character(self, user_id: int) -> dict[str, Any]:
-        user = self._ensure_user(user_id)
+    def _gear_rows_sync(self, character_id: int) -> dict[int, int]:
+        """캐릭터의 부위별 강화 단계. 저장 행이 없는 부위는 0으로 본다.
+
+        조회할 때마다 행을 만들면 읽기 경로가 쓰기를 하게 되므로,
+        기본값은 여기서 채우고 저장은 캐릭터 생성·강화에서만 한다.
+        """
+        enhances = {slot: 0 for slot in range(1, gear.GEAR_SLOT_COUNT + 1)}
+        for row in self.conn.execute(
+            "SELECT slot, enhance FROM character_gear WHERE character_id = ?",
+            (character_id,),
+        ):
+            enhances[row["slot"]] = row["enhance"]
+        return enhances
+
+    def _ensure_character(
+        self, user_id: int, user: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """대표 사도를 돌려준다. 이미 읽은 user 행이 있으면 다시 조회하지 않는다."""
+        if user is None:
+            user = self._ensure_user(user_id)
         active_id = user.get("active_character_id")
         if active_id:
             row = self.conn.execute(
@@ -729,12 +753,15 @@ class Database:
             cursor = self.conn.execute(
                 "INSERT INTO characters (user_id, name) VALUES (?, ?)", (user_id, "트릭컬")
             )
+            self._ensure_gear_rows_sync(cursor.lastrowid)
             row = self.conn.execute(
                 "SELECT * FROM characters WHERE id = ?", (cursor.lastrowid,)
             ).fetchone()
         self.conn.execute(
             "UPDATE users SET active_character_id = ? WHERE user_id = ?", (row["id"], user_id)
         )
+        # 대표 사도가 바뀌면 순위도 달라진다.
+        self._ranking_cache = None
         return self._attach_gear(dict(row))
 
     def _ledger(self, user_id: int, kind: str, currency: str, amount: int, detail: str = "") -> None:
@@ -772,6 +799,8 @@ class Database:
         )
 
     def _tx_begin(self) -> None:
+        # 어떤 쓰기든 순위 계산 결과를 바꿀 수 있으므로 캐시를 버린다.
+        self._ranking_cache = None
         self.conn.execute("BEGIN IMMEDIATE")
 
     def _commit(self) -> None:
@@ -799,7 +828,7 @@ class Database:
 
     def _get_profile_sync(self, user_id: int) -> dict[str, Any]:
         user = self._ensure_user(user_id)
-        character = self._ensure_character(user_id)
+        character = self._ensure_character(user_id, user)
         characters = [
             dict(row)
             for row in self.conn.execute(
@@ -822,7 +851,7 @@ class Database:
             "level_power": economy.level_power(character["level"]),
             "skill_power": economy.skill_power(character["skill_level"]),
             "bonus_pct": economy.board_bonus_pct(board_power),
-            "combat_rank": self._combat_rank_sync(user_id),
+            "combat_rank": self._combat_rank_for(user_id),
             "board_rank": self._board_rank_sync(user_id),
         }
 
@@ -890,6 +919,8 @@ class Database:
                 f"UPDATE characters SET {assignments} WHERE id = ?",
                 (*updates.values(), character["id"]),
             )
+            # 순위표에 실리는 이름·역할군이 바뀌었다.
+            self._ranking_cache = None
         return self._fetch_character(character["id"]), self._fetch_user(user_id)
 
     def _set_active_character_sync(self, user_id: int, character_id: int) -> dict[str, Any]:
@@ -902,6 +933,8 @@ class Database:
         self.conn.execute(
             "UPDATE users SET active_character_id = ? WHERE user_id = ?", (character_id, user_id)
         )
+        # 대표 사도가 바뀌면 순위도 달라진다.
+        self._ranking_cache = None
         return dict(row)
 
     # ------------------------------------------------------------------ 재화·경험치
@@ -929,9 +962,9 @@ class Database:
         )
 
     async def add_xp(
-        self, user_id: int, amount: int
+        self, user_id: int, amount: int, quest_key: str | None = None
     ) -> tuple[dict[str, Any], int, dict[str, int]]:
-        return await self._run(self._add_xp_sync, user_id, amount)
+        return await self._run(self._add_xp_sync, user_id, amount, quest_key)
 
     async def bump_quest(self, user_id: int, quest_key: str, amount: int = 1) -> None:
         await self._run(self._bump_quest_sync, user_id, quest_key, amount)
@@ -979,12 +1012,12 @@ class Database:
         return self._fetch_user(user_id)
 
     def _add_xp_sync(
-        self, user_id: int, amount: int
+        self, user_id: int, amount: int, quest_key: str | None = None
     ) -> tuple[dict[str, Any], int, dict[str, int]]:
         if amount < 0:
             raise ValueError("amount must be non-negative")
-        self._ensure_user(user_id)
-        character = self._ensure_character(user_id)
+        user = self._ensure_user(user_id)
+        character = self._ensure_character(user_id, user)
         amount = economy.apply_skill_bonus(amount, character["skill_level"])
         self._tx_begin()
         try:
@@ -995,6 +1028,9 @@ class Database:
         except BaseException:
             self._rollback()
             raise
+        # 채팅 경험치와 대화 퀘스트는 한 번의 호출로 처리해 DB 왕복을 줄인다.
+        if quest_key:
+            self._bump_quest_sync(user_id, quest_key)
         return self._fetch_character(character["id"]), progress.levels_gained, rewards
 
     def _apply_xp_in_tx(
@@ -1156,9 +1192,11 @@ class Database:
                     "gear_enhance",
                     f"slot {slot} +{current}->+{current + 1}",
                 )
+            # 강화 행이 없는 예전 캐릭터도 한 번에 처리되도록 upsert 로 쓴다.
             self.conn.execute(
-                "UPDATE character_gear SET enhance = enhance + 1 "
-                "WHERE character_id = ? AND slot = ?",
+                "INSERT INTO character_gear (character_id, slot, enhance) "
+                "VALUES (?, ?, 1) "
+                "ON CONFLICT(character_id, slot) DO UPDATE SET enhance = enhance + 1",
                 (character["id"], slot),
             )
             self._bump_quest_sync(user_id, "gear_enhance")
@@ -1963,13 +2001,11 @@ class Database:
 
     def _board_state_sync(self, user_id: int) -> dict[str, Any]:
         character = self._ensure_character(user_id)
-        self.conn.execute(
-            "INSERT OR IGNORE INTO board_gates (character_id, gate) VALUES (?, 1)",
-            (character["id"],),
-        )
-        gate = self.conn.execute(
+        # 관문 행은 관문을 열 때만 만든다(읽기 경로에서 쓰지 않도록).
+        row = self.conn.execute(
             "SELECT gate FROM board_gates WHERE character_id = ?", (character["id"],)
-        ).fetchone()["gate"]
+        ).fetchone()
+        gate = row["gate"] if row is not None else 1
         paints = self._board_paint_map_sync(user_id).get(user_id, {})
         own = paints.get(character["id"], set())
         nodes = economy.board_nodes(gate)
@@ -2024,22 +2060,38 @@ class Database:
         return await self._run(self._board_ranking_sync, max(1, min(limit, 25)))
 
     def _board_ranking_sync(self, limit: int) -> list[dict[str, Any]]:
-        return self._board_scores_sync()[:limit]
+        # 캐시에 든 dict 를 그대로 넘기면 호출자가 고칠 수 있어 복사해서 준다.
+        return [dict(row) for row in self._board_scores_sync()[:limit]]
 
     async def board_rank(self, user_id: int) -> dict[str, Any]:
         return await self._run(self._board_rank_sync, user_id)
 
     def _board_rank_sync(self, user_id: int) -> dict[str, Any]:
-        scores = self._board_scores_sync()
-        for index, row in enumerate(scores, start=1):
-            if row["user_id"] == user_id:
-                return {"rank": index, "total": len(scores), "power": row["power"]}
-        return {"rank": None, "total": len(scores), "power": 0}
+        rankings = self._rankings_sync()
+        index = rankings.board_ranks.get(user_id)
+        if index is None:
+            return {"rank": None, "total": len(rankings.board), "power": 0}
+        return {
+            "rank": index,
+            "total": len(rankings.board),
+            "power": rankings.board[index - 1]["power"],
+        }
 
-    def _board_scores_sync(self) -> list[dict[str, Any]]:
-        """대표 사도의 보드 전투력으로 유저 순위를 매긴다."""
+    def _rankings_sync(self) -> _Rankings:
+        """전투력·보드 순위. 계산 결과는 쓰기가 시작될 때 무효화된다."""
+        if self._ranking_cache is None:
+            self._ranking_cache = self._compute_rankings_sync()
+        return self._ranking_cache
+
+    def _compute_rankings_sync(self) -> _Rankings:
+        """두 순위를 한 번의 스캔으로 함께 계산한다.
+
+        전투력도 보드 순위도 결국 모든 대표 사도의 보드·장비 전투력을 필요로 해서,
+        예전처럼 두 번 훑지 않고 한 번에 계산한다.
+        """
         users = self.conn.execute(
-            "SELECT u.user_id, c.id AS character_id, c.name FROM users u "
+            "SELECT u.user_id, c.id AS character_id, c.name, c.level, c.star, "
+            "c.skill_level, c.gear_rank FROM users u "
             "JOIN characters c ON c.id = u.active_character_id"
         ).fetchall()
         paints = self._board_paint_map_sync()
@@ -2047,27 +2099,63 @@ class Database:
             row["character_id"]: row["gate"]
             for row in self.conn.execute("SELECT character_id, gate FROM board_gates")
         }
+        gear_map: dict[int, dict[int, int]] = {}
+        for row in self.conn.execute(
+            "SELECT character_id, slot, enhance FROM character_gear"
+        ):
+            gear_map.setdefault(row["character_id"], {})[row["slot"]] = row["enhance"]
 
-        scores: list[dict[str, Any]] = []
+        combat: list[dict[str, Any]] = []
+        board: list[dict[str, Any]] = []
         for user in users:
             own_map = paints.get(user["user_id"], {})
             own = own_map.get(user["character_id"], set())
-            if not own:
-                continue
             totals = economy.board_totals(
                 own, _shared_paints(own_map, user["character_id"])
             )
-            scores.append(
+            board_power = economy.board_power(totals)
+            gear_power = gear.gear_power(
+                user["gear_rank"], gear_map.get(user["character_id"], {})
+            )
+            combat.append(
                 {
                     "user_id": user["user_id"],
                     "name": user["name"],
-                    "power": economy.board_power(totals),
-                    "gate": gates.get(user["character_id"], 1),
-                    "painted": len(own),
+                    "level": user["level"],
+                    "star": user["star"],
+                    "skill_level": user["skill_level"],
+                    "gear_rank": user["gear_rank"],
+                    "board_power": board_power,
+                    "gear_power": gear_power,
+                    "power": economy.combat_power(
+                        user["level"], user["skill_level"], board_power, gear_power
+                    ),
                 }
             )
-        scores.sort(key=lambda row: (-row["power"], row["user_id"]))
-        return scores
+            # 보드 순위는 실제로 칸을 칠한 유저만 센다.
+            if own:
+                board.append(
+                    {
+                        "user_id": user["user_id"],
+                        "name": user["name"],
+                        "power": board_power,
+                        "gate": gates.get(user["character_id"], 1),
+                        "painted": len(own),
+                    }
+                )
+        combat.sort(key=lambda row: (-row["power"], row["user_id"]))
+        board.sort(key=lambda row: (-row["power"], row["user_id"]))
+        # 유저별 순위를 색인해 두면 요청마다 전체를 훑지 않아도 된다.
+        return _Rankings(
+            combat,
+            board,
+            {row["user_id"]: index for index, row in enumerate(combat, start=1)},
+            {row["user_id"]: index for index, row in enumerate(board, start=1)},
+        )
+
+    def _board_scores_sync(self) -> list[dict[str, Any]]:
+        """대표 사도의 보드 전투력으로 유저 순위를 매긴다."""
+        return self._rankings_sync().board
 
     async def paint_board(
         self, user_id: int, unlimited: bool = False
@@ -2124,8 +2212,9 @@ class Database:
                 user = self._fetch_user(user_id)
                 self._spend_in_tx(user, cost, "board_gate", f"{gate + 1}관문")
             self.conn.execute(
-                "UPDATE board_gates SET gate = ? WHERE character_id = ?",
-                (gate + 1, state["character"]["id"]),
+                "INSERT INTO board_gates (character_id, gate) VALUES (?, ?) "
+                "ON CONFLICT(character_id) DO UPDATE SET gate = ?",
+                (state["character"]["id"], gate + 1, gate + 1),
             )
             self._commit()
         except BaseException:
@@ -2236,47 +2325,7 @@ class Database:
 
     def _combat_scores_sync(self) -> list[dict[str, Any]]:
         """모든 유저의 종합 전투력을 계산해 높은 순으로 돌려준다."""
-        users = self.conn.execute(
-            "SELECT u.user_id, c.id AS character_id, c.name, c.level, c.xp, c.star, "
-            "c.skill_level, c.gear_rank FROM users u "
-            "JOIN characters c ON c.id = u.active_character_id"
-        ).fetchall()
-        paints = self._board_paint_map_sync()
-        gear_rows = self.conn.execute(
-            "SELECT character_id, slot, enhance FROM character_gear"
-        ).fetchall()
-        gear_map: dict[int, dict[int, int]] = {}
-        for row in gear_rows:
-            gear_map.setdefault(row["character_id"], {})[row["slot"]] = row["enhance"]
-
-        scores: list[dict[str, Any]] = []
-        for user in users:
-            own_map = paints.get(user["user_id"], {})
-            own = own_map.get(user["character_id"], set())
-            totals = economy.board_totals(
-                own, _shared_paints(own_map, user["character_id"])
-            )
-            board_power = economy.board_power(totals)
-            gear_power = gear.gear_power(
-                user["gear_rank"], gear_map.get(user["character_id"], {})
-            )
-            scores.append(
-                {
-                    "user_id": user["user_id"],
-                    "name": user["name"],
-                    "level": user["level"],
-                    "star": user["star"],
-                    "skill_level": user["skill_level"],
-                    "gear_rank": user["gear_rank"],
-                    "board_power": board_power,
-                    "gear_power": gear_power,
-                    "power": economy.combat_power(
-                        user["level"], user["skill_level"], board_power, gear_power
-                    ),
-                }
-            )
-        scores.sort(key=lambda row: (-row["power"], row["user_id"]))
-        return scores
+        return self._rankings_sync().combat
 
     def _combat_leaderboard_sync(self, limit: int) -> list[dict[str, Any]]:
         scores = self._combat_scores_sync()[: max(1, min(limit, 25))]
@@ -2290,11 +2339,19 @@ class Database:
     def _combat_rank_sync(self, user_id: int) -> dict[str, Any]:
         self._ensure_user(user_id)
         self._ensure_character(user_id)
-        scores = self._combat_scores_sync()
-        for index, row in enumerate(scores, start=1):
-            if row["user_id"] == user_id:
-                return {"rank": index, "total": len(scores), "power": row["power"]}
-        return {"rank": None, "total": len(scores), "power": 0}
+        return self._combat_rank_for(user_id)
+
+    def _combat_rank_for(self, user_id: int) -> dict[str, Any]:
+        """이미 유저·사도 행이 있는 상태에서 전투력 순위만 찾는다."""
+        rankings = self._rankings_sync()
+        index = rankings.combat_ranks.get(user_id)
+        if index is None:
+            return {"rank": None, "total": len(rankings.combat), "power": 0}
+        return {
+            "rank": index,
+            "total": len(rankings.combat),
+            "power": rankings.combat[index - 1]["power"],
+        }
 
     def _leaderboard_sync(self, limit: int) -> list[dict[str, Any]]:
         rows = self.conn.execute(
