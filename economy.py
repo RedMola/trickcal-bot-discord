@@ -424,7 +424,7 @@ DUNGEON_ENTRY_COOLDOWN_SECONDS: Final[int] = 3600
 DUNGEONS: Final[tuple[Dungeon, ...]] = (
     Dungeon("bakery", "비밀의 베이커리", "macaron", 5),
     Dungeon("gta", "GTA", "gold", 150),
-    Dungeon("getchu", "겟츄크레용", "crayon", 8),
+    Dungeon("getchu", "겟츄크레용", "crayon", 3),
     Dungeon("clone", "클론 팩토리", "apostle", 1),
     Dungeon("sugarfree", "슈가 프리", "marshmallow", 3),
     Dungeon("forge", "장비 제련소", "refine_stone", 3),

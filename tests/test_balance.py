@@ -109,5 +109,103 @@ class PlazaBalanceTest(unittest.TestCase):
         self.assertEqual(math.ceil(track * 3 / daily), 150)
 
 
+class ResourceBalanceTest(unittest.TestCase):
+    """제련석·마시멜로·크레파스의 시간당 수급과 총 소요."""
+
+    def test_dungeon_hourly_rates(self) -> None:
+        rates = {
+            name: _per_hour(economy.DUNGEON_BY_KEY[name].per_tick)
+            for name in ("forge", "sugarfree", "getchu", "gta")
+        }
+        self.assertEqual(
+            rates, {"forge": 18, "sugarfree": 18, "getchu": 18, "gta": 900}
+        )
+        self.assertEqual(economy.DUNGEON_BY_KEY["forge"].currency, "refine_stone")
+        self.assertEqual(
+            economy.DUNGEON_BY_KEY["sugarfree"].currency, "marshmallow"
+        )
+        self.assertEqual(economy.DUNGEON_BY_KEY["getchu"].currency, "crayon")
+
+    def test_gear_stone_demand(self) -> None:
+        stones = {
+            "refine_stone": 0,
+            "refine_stone_mid": 0,
+            "refine_stone_high": 0,
+        }
+        for rank in range(1, economy.MAX_GEAR_RANK):
+            for currency, amount in economy.gear_rank_up_cost(rank).items():
+                if currency in stones:
+                    stones[currency] += amount
+        self.assertEqual(
+            stones,
+            {"refine_stone": 36, "refine_stone_mid": 72, "refine_stone_high": 252},
+        )
+        enhance = economy.GEAR_SLOT_COUNT * sum(
+            economy.GEAR_ENHANCE_AMOUNTS.values()
+        )
+        self.assertEqual(enhance, 360)
+        self.assertEqual(stones["refine_stone_high"] + enhance, 612)
+
+    def test_skill_marshmallow_demand(self) -> None:
+        totals = {"marshmallow": 0, "marshmallow_mid": 0, "marshmallow_high": 0}
+        for level in range(1, economy.MAX_SKILL_LEVEL):
+            for currency, amount in economy.skill_cost(level).items():
+                if currency in totals:
+                    totals[currency] += amount
+        self.assertEqual(
+            totals, {"marshmallow": 990, "marshmallow_mid": 300, "marshmallow_high": 180}
+        )
+
+    def test_board_crayon_demand(self) -> None:
+        per_gate = {
+            gate: sum(
+                economy.board_node_cost(node) for node in economy.board_nodes(gate)
+            )
+            for gate in (1, 2, 3)
+        }
+        self.assertEqual(per_gate, {1: 13, 2: 28, 3: 42})
+        self.assertEqual(sum(per_gate.values()), 83)
+
+    def test_shop_unit_prices(self) -> None:
+        seeds = {row[0]: row for row in (*db.SHOP_SEED, *db.POLLEN_SHOP_SEED)}
+
+        def unit(name: str) -> int:
+            return seeds[name][3] // seeds[name][6]
+
+        self.assertEqual(unit("하급 제련석 꾸러미"), 120)
+        self.assertEqual(unit("중급 제련석 꾸러미"), 600)
+        self.assertEqual(unit("상급 제련석 꾸러미"), 1_800)
+        self.assertEqual(unit("중급 마시멜로 꾸러미"), 250)
+        self.assertEqual(unit("상급 마시멜로 꾸러미"), 1_200)
+        self.assertEqual(unit("중급 마시멜로 솜꽃"), 90)
+        self.assertEqual(unit("상급 마시멜로 솜꽃"), 360)
+
+    def test_crayon_and_marshmallow_pacing(self) -> None:
+        crayon_hour = _per_hour(economy.DUNGEON_BY_KEY["getchu"].per_tick)
+        board = sum(economy.board_node_cost(node) for node in economy.BOARD_NODES)
+        # 방치 기준 보드 완성까지 4.6시간, 하루 2시간이면 3일.
+        self.assertEqual(board * 60 // crayon_hour, 276)
+        self.assertEqual(math.ceil(board / (crayon_hour * 2)), 3)
+        marshmallow_hour = _per_hour(economy.DUNGEON_BY_KEY["sugarfree"].per_tick)
+        self.assertEqual(math.ceil(990 / (marshmallow_hour * 2)), 28)
+
+    def test_stones_are_gated_by_gold_not_supply(self) -> None:
+        """상급 제련석은 상점만 주지만, 골드 병목(장비 랭크업 총액)보다 짧아야 한다."""
+        gold_day = _per_hour(economy.DUNGEON_BY_KEY["gta"].per_tick) * 24
+        high_unit_gold = next(
+            row for row in db.SHOP_SEED if row[0] == "상급 제련석 꾸러미"
+        )
+        stone_days = math.ceil(612 * (high_unit_gold[3] // high_unit_gold[6]) / gold_day)
+        gear_gold = sum(
+            economy.gear_rank_up_cost(rank)["gold"]
+            for rank in range(1, economy.MAX_GEAR_RANK)
+        )
+        self.assertEqual(stone_days, 51)
+        self.assertEqual(gear_gold, 1_800_000)
+        gear_days = math.ceil(gear_gold / gold_day)
+        self.assertEqual(gear_days, 84)
+        self.assertLess(stone_days, gear_days)
+
+
 if __name__ == "__main__":
     unittest.main()
